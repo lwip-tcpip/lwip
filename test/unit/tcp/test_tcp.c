@@ -836,6 +836,7 @@ START_TEST(test_tcp_rto_after_failed_fast_rexmit)
   struct test_tcp_txcounters txcounters;
   struct test_tcp_counters counters = { 0 };
   struct tcp_pcb *pcb;
+  u32_t unsent_before_rto[2];
   netif_output_fn output;
   err_t err;
   int i;
@@ -864,6 +865,9 @@ START_TEST(test_tcp_rto_after_failed_fast_rexmit)
     test_tcp_input(ack, &netif);
   }
   check_seqnos(pcb->unacked, 3, &seqnos[1]);
+  unsent_before_rto[0] = seqnos[0];
+  unsent_before_rto[1] = seqnos[4];
+  check_seqnos(pcb->unsent, LWIP_ARRAYSIZE(unsent_before_rto), unsent_before_rto);
 
   /* Restore output and let the timeout retry with a one-MSS window. */
   netif.output = output;
