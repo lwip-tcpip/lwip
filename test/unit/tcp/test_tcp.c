@@ -787,6 +787,39 @@ START_TEST(test_tcp_rto_rexmit_wraparound)
 }
 END_TEST
 
+/** RTO preparation must merge interleaved send queues across sequence wrap. */
+START_TEST(test_tcp_rto_merge_send_queues)
+{
+  struct tcp_pcb pcb = { 0 };
+  struct tcp_seg segments[5] = { 0 };
+  struct tcp_hdr headers[5] = { 0 };
+  struct pbuf pbufs[5] = { 0 };
+  size_t i;
+  LWIP_UNUSED_ARG(_i);
+
+  for (i = 0; i < LWIP_ARRAYSIZE(segments); i++) {
+    headers[i].seqno = lwip_htonl(seqnos[i]);
+    pbufs[i].ref = 1;
+    segments[i].tcphdr = &headers[i];
+    segments[i].p = &pbufs[i];
+    segments[i].len = TCP_MSS;
+  }
+
+  /* Both queues are sorted, but their sequence ranges interleave. */
+  pcb.unacked = &segments[1];
+  segments[1].next = &segments[3];
+  pcb.unsent = &segments[0];
+  segments[0].next = &segments[2];
+  segments[2].next = &segments[4];
+
+  EXPECT(tcp_rexmit_rto_prepare(&pcb) == ERR_OK);
+  EXPECT(pcb.unacked == NULL);
+  check_seqnos(pcb.unsent, LWIP_ARRAYSIZE(segments), seqnos);
+  EXPECT(pcb.flags & TF_RTO);
+  EXPECT(pcb.rto_end == seqnos[4]);
+}
+END_TEST
+
 /** Provoke fast retransmission by duplicate ACKs and then recover by ACKing all sent data.
  * At the end, send more data. */
 static void test_tcp_tx_full_window_lost(u8_t zero_window_probe_from_unsent)
@@ -1796,6 +1829,7 @@ tcp_suite(void)
     TESTFUNC(test_tcp_fast_retx_recover),
     TESTFUNC(test_tcp_fast_rexmit_wraparound),
     TESTFUNC(test_tcp_rto_rexmit_wraparound),
+    TESTFUNC(test_tcp_rto_merge_send_queues),
     TESTFUNC(test_tcp_tx_full_window_lost_from_unacked),
     TESTFUNC(test_tcp_tx_full_window_lost_from_unsent),
     TESTFUNC(test_tcp_retx_add_to_sent),
