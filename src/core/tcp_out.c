@@ -1656,7 +1656,9 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
     LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_rexmit_rto: segment busy\n"));
     return ERR_VAL;
   }
-  /* Fast retransmit can leave an earlier segment on unsent if output fails. */
+  /* If fast retransmit requeues the oldest segment and output fails, it stays
+     on unsent. Prepending unacked could put a later segment at the head,
+     outside the one-MSS congestion window used after a timeout. */
   if ((pcb->unsent != NULL) &&
       TCP_SEQ_LT(lwip_ntohl(pcb->unsent->tcphdr->seqno), lwip_ntohl(seg->tcphdr->seqno))) {
     struct tcp_seg *unacked = pcb->unacked;

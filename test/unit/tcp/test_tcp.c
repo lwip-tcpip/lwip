@@ -820,6 +820,63 @@ START_TEST(test_tcp_rto_merge_send_queues)
 }
 END_TEST
 
+static err_t
+test_tcp_output_error(struct netif *netif, struct pbuf *p, const ip4_addr_t *ipaddr)
+{
+  LWIP_UNUSED_ARG(netif);
+  LWIP_UNUSED_ARG(p);
+  LWIP_UNUSED_ARG(ipaddr);
+  return ERR_IF;
+}
+
+/** A failed fast retransmit must be the first segment sent at the next RTO. */
+START_TEST(test_tcp_rto_after_failed_fast_rexmit)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters = { 0 };
+  struct tcp_pcb *pcb;
+  netif_output_fn output;
+  err_t err;
+  int i;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  tcp_ticks = SEQNO1 - ISS;
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->mss = TCP_MSS;
+  pcb->cwnd = 4 * TCP_MSS;
+  err = tcp_write(pcb, tx_data, 5 * TCP_MSS, TCP_WRITE_FLAG_COPY);
+  EXPECT_RET(err == ERR_OK);
+  err = tcp_output(pcb);
+  EXPECT_RET(err == ERR_OK);
+  check_seqnos(pcb->unacked, 4, seqnos);
+  check_seqnos(pcb->unsent, 1, &seqnos[4]);
+
+  /* B, C and D each elicit a duplicate ACK for missing A. */
+  output = netif.output;
+  netif.output = test_tcp_output_error;
+  for (i = 0; i < 3; i++) {
+    struct pbuf *ack = tcp_create_rx_segment(pcb, NULL, 0, 0, 0, TCP_ACK);
+    EXPECT_RET(ack != NULL);
+    test_tcp_input(ack, &netif);
+  }
+  check_seqnos(pcb->unacked, 3, &seqnos[1]);
+
+  /* Restore output and let the timeout retry with a one-MSS window. */
+  netif.output = output;
+  pcb->rtime = pcb->rto - 1;
+  tcp_slowtmr();
+  EXPECT(txcounters.num_tx_calls == 5);
+  check_seqnos(pcb->unacked, 1, seqnos);
+  check_seqnos(pcb->unsent, 4, &seqnos[1]);
+  EXPECT(pcb->rto_end == seqnos[4]);
+  tcp_abort(pcb);
+}
+END_TEST
+
 /** Provoke fast retransmission by duplicate ACKs and then recover by ACKing all sent data.
  * At the end, send more data. */
 static void test_tcp_tx_full_window_lost(u8_t zero_window_probe_from_unsent)
@@ -1830,6 +1887,7 @@ tcp_suite(void)
     TESTFUNC(test_tcp_fast_rexmit_wraparound),
     TESTFUNC(test_tcp_rto_rexmit_wraparound),
     TESTFUNC(test_tcp_rto_merge_send_queues),
+    TESTFUNC(test_tcp_rto_after_failed_fast_rexmit),
     TESTFUNC(test_tcp_tx_full_window_lost_from_unacked),
     TESTFUNC(test_tcp_tx_full_window_lost_from_unsent),
     TESTFUNC(test_tcp_retx_add_to_sent),
