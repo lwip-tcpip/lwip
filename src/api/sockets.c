@@ -1194,7 +1194,7 @@ lwip_recvfrom_udp_raw(struct lwip_sock *sock, int flags, struct msghdr *msg, u16
   msg->msg_flags = 0;
 
   if (msg->msg_control) {
-    u8_t wrote_msg = 0;
+    size_t control_used = 0;
 #if LWIP_NETBUF_RECVINFO
     /* Check if packet info was recorded */
     if (buf->flags & NETBUF_FLAG_DESTADDR) {
@@ -1208,19 +1208,42 @@ lwip_recvfrom_udp_raw(struct lwip_sock *sock, int flags, struct msghdr *msg, u16
           chdr->cmsg_len = CMSG_LEN(sizeof(struct in_pktinfo));
           pkti->ipi_ifindex = buf->p->if_idx;
           inet_addr_from_ip4addr(&pkti->ipi_addr, ip_2_ip4(netbuf_destaddr(buf)));
-          msg->msg_controllen = CMSG_SPACE(sizeof(struct in_pktinfo));
-          wrote_msg = 1;
+          control_used = CMSG_SPACE(sizeof(struct in_pktinfo));
         } else {
           msg->msg_flags |= MSG_CTRUNC;
         }
 #endif /* LWIP_IPV4 */
       }
     }
+#if LWIP_UDP
+    if ((NETCONNTYPE_GROUP(netconn_type(sock->conn)) == NETCONN_UDP) &&
+        (buf->flags & (NETBUF_FLAG_TOS | NETBUF_FLAG_TCLASS))) {
+      size_t tclass_len = (buf->flags & NETBUF_FLAG_TCLASS) ? sizeof(int) : sizeof(u8_t);
+      if (msg->msg_controllen - control_used >= CMSG_SPACE(tclass_len)) {
+        struct cmsghdr *chdr = (struct cmsghdr *)(void *)((u8_t *)msg->msg_control + control_used);
+        chdr->cmsg_len = CMSG_LEN(tclass_len);
+#if LWIP_IPV6
+        if (buf->flags & NETBUF_FLAG_TCLASS) {
+          int tclass = buf->tclass;
+          chdr->cmsg_level = IPPROTO_IPV6;
+          chdr->cmsg_type = IPV6_TCLASS;
+          MEMCPY(CMSG_DATA(chdr), &tclass, sizeof(tclass));
+        } else
+#endif /* LWIP_IPV6 */
+        {
+          chdr->cmsg_level = IPPROTO_IP;
+          chdr->cmsg_type = IP_TOS;
+          MEMCPY(CMSG_DATA(chdr), &buf->tclass, sizeof(buf->tclass));
+        }
+        control_used += CMSG_SPACE(tclass_len);
+      } else {
+        msg->msg_flags |= MSG_CTRUNC;
+      }
+    }
+#endif /* LWIP_UDP */
 #endif /* LWIP_NETBUF_RECVINFO */
 
-    if (!wrote_msg) {
-      msg->msg_controllen = 0;
-    }
+    msg->msg_controllen = (socklen_t)control_used;
   }
 
   /* If we don't peek the incoming message: zero lastdata pointer and free the netbuf */
@@ -3123,6 +3146,12 @@ lwip_getsockopt_impl(int s, int level, int optname, void *optval, socklen_t *opt
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_getsockopt(%d, IPPROTO_IP, IP_TOS) = %d\n",
                                       s, *(int *)optval));
           break;
+#if LWIP_IPV4 && LWIP_NETBUF_RECVINFO && LWIP_UDP
+        case IP_RECVTOS:
+          LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, *optlen, int, NETCONN_UDP);
+          *(int *)optval = (sock->conn->recv_tclass_flags & NETCONN_RECVTOS) != 0;
+          break;
+#endif /* LWIP_IPV4 && LWIP_NETBUF_RECVINFO && LWIP_UDP */
 #if LWIP_IPV4 && LWIP_MULTICAST_TX_OPTIONS && LWIP_UDP
         case IP_MULTICAST_TTL:
           LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB(sock, *optlen, u8_t);
@@ -3220,6 +3249,18 @@ lwip_getsockopt_impl(int s, int level, int optname, void *optval, socklen_t *opt
           lwip_getsockopt_impl_ipv6_checksum(s, sock, optval);
           break;
 #endif /* LWIP_IPV6 && LWIP_RAW */
+#if LWIP_NETBUF_RECVINFO && LWIP_UDP
+        case IPV6_RECVTCLASS:
+          LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, *optlen, int, NETCONN_UDP);
+#if LWIP_IPV4
+          if (!NETCONNTYPE_ISIPV6(netconn_type(sock->conn))) {
+            done_socket(sock);
+            return ENOPROTOOPT;
+          }
+#endif /* LWIP_IPV4 */
+          *(int *)optval = (sock->conn->recv_tclass_flags & NETCONN_RECVTCLASS) != 0;
+          break;
+#endif /* LWIP_NETBUF_RECVINFO && LWIP_UDP */
         case IPV6_V6ONLY:
           LWIP_SOCKOPT_CHECK_OPTLEN_CONN(sock, *optlen, int);
           *(int *)optval = (netconn_get_ipv6only(sock->conn) ? 1 : 0);
@@ -3569,6 +3610,16 @@ lwip_setsockopt_impl(int s, int level, int optname, const void *optval, socklen_
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_setsockopt(%d, IPPROTO_IP, IP_TOS, ..)-> %d\n",
                                       s, sock->conn->pcb.ip->tos));
           break;
+#if LWIP_IPV4 && LWIP_NETBUF_RECVINFO && LWIP_UDP
+        case IP_RECVTOS:
+          LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, optlen, int, NETCONN_UDP);
+          if (*(const int *)optval) {
+            sock->conn->recv_tclass_flags |= NETCONN_RECVTOS;
+          } else {
+            sock->conn->recv_tclass_flags &= (u8_t)~NETCONN_RECVTOS;
+          }
+          break;
+#endif /* LWIP_IPV4 && LWIP_NETBUF_RECVINFO && LWIP_UDP */
 #if LWIP_NETBUF_RECVINFO
         case IP_PKTINFO:
           LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, optlen, int, NETCONN_UDP);
@@ -3700,6 +3751,22 @@ lwip_setsockopt_impl(int s, int level, int optname, const void *optval, socklen_
           }
           break;
 #endif /* LWIP_IPV6 && LWIP_RAW */
+#if LWIP_NETBUF_RECVINFO && LWIP_UDP
+        case IPV6_RECVTCLASS:
+          LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, optlen, int, NETCONN_UDP);
+#if LWIP_IPV4
+          if (!NETCONNTYPE_ISIPV6(netconn_type(sock->conn))) {
+            done_socket(sock);
+            return ENOPROTOOPT;
+          }
+#endif /* LWIP_IPV4 */
+          if (*(const int *)optval) {
+            sock->conn->recv_tclass_flags |= NETCONN_RECVTCLASS;
+          } else {
+            sock->conn->recv_tclass_flags &= (u8_t)~NETCONN_RECVTCLASS;
+          }
+          break;
+#endif /* LWIP_NETBUF_RECVINFO && LWIP_UDP */
       case IPV6_V6ONLY:
           LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB(sock, optlen, int);
           if (*(const int *)optval) {

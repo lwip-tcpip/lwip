@@ -55,6 +55,10 @@ extern "C" {
 #define NETBUF_FLAG_DESTADDR    0x01
 /** This netbuf includes a checksum */
 #define NETBUF_FLAG_CHKSUM      0x02
+/** This netbuf includes the received IPv4 TOS */
+#define NETBUF_FLAG_TOS         0x08
+/** This netbuf includes the received IPv6 traffic class */
+#define NETBUF_FLAG_TCLASS      0x10
 
 /** "Network buffer" - contains data and addressing info */
 struct netbuf {
@@ -63,6 +67,9 @@ struct netbuf {
   u16_t port;
 #if LWIP_NETBUF_RECVINFO || LWIP_CHECKSUM_ON_COPY
   u8_t flags;
+#if LWIP_NETBUF_RECVINFO && LWIP_UDP
+  u8_t tclass;
+#endif /* LWIP_NETBUF_RECVINFO && LWIP_UDP */
   u16_t toport_chksum;
 #if LWIP_NETBUF_RECVINFO
   ip_addr_t toaddr;
