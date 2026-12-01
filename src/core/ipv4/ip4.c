@@ -860,29 +860,15 @@ ip4_output_if_opt(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *dest,
 #endif /* IP_OPTIONS_SEND */
 }
 
-/**
- * Same as ip_output_if() but 'src' address is not replaced by netif address
- * when it is 'any'.
- */
-err_t
-ip4_output_if_src(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *dest,
-                  u8_t ttl, u8_t tos,
-                  u8_t proto, struct netif *netif)
-{
+static err_t
+ip4_output_if_src_impl(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *dest,
+                       u8_t ttl, u8_t tos, u8_t proto, struct netif *netif,
+                       u16_t ip_flags
 #if IP_OPTIONS_SEND
-  return ip4_output_if_opt_src(p, src, dest, ttl, tos, proto, netif, NULL, 0);
-}
-
-/**
- * Same as ip_output_if_opt() but 'src' address is not replaced by netif address
- * when it is 'any'.
- */
-err_t
-ip4_output_if_opt_src(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *dest,
-                      u8_t ttl, u8_t tos, u8_t proto, struct netif *netif, void *ip_options,
-                      u16_t optlen)
-{
+                       , void *ip_options, u16_t optlen
 #endif /* IP_OPTIONS_SEND */
+                       )
+{
   struct ip_hdr *iphdr;
   ip4_addr_t dest_addr;
 #if CHECKSUM_GEN_IP_INLINE
@@ -967,7 +953,10 @@ ip4_output_if_opt_src(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *d
 #if CHECKSUM_GEN_IP_INLINE
     chk_sum += iphdr->_len;
 #endif /* CHECKSUM_GEN_IP_INLINE */
-    IPH_OFFSET_SET(iphdr, 0);
+    IPH_OFFSET_SET(iphdr, lwip_htons(ip_flags));
+#if CHECKSUM_GEN_IP_INLINE
+    chk_sum += iphdr->_offset;
+#endif /* CHECKSUM_GEN_IP_INLINE */
     if ((proto == IP_PROTO_TCP) && (p->tot_len <= IP4_MIN_MTU_LENGTH))
     {
       /* For small TCP packets, e.g. protocol handshake,
@@ -1057,6 +1046,62 @@ ip4_output_if_opt_src(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *d
   LWIP_DEBUGF(IP_DEBUG, ("ip4_output_if: call netif->output()\n"));
   return netif->output(netif, p, dest);
 }
+
+/**
+ * Same as ip_output_if() but 'src' address is not replaced by netif address
+ * when it is 'any'.
+ */
+err_t
+ip4_output_if_src(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *dest,
+                  u8_t ttl, u8_t tos, u8_t proto, struct netif *netif)
+{
+  return ip4_output_if_src_impl(p, src, dest, ttl, tos, proto, netif, 0
+#if IP_OPTIONS_SEND
+                               , NULL, 0
+#endif /* IP_OPTIONS_SEND */
+                               );
+}
+
+#if IP_OPTIONS_SEND
+/**
+ * Same as ip_output_if_opt() but 'src' address is not replaced by netif address
+ * when it is 'any'.
+ */
+err_t
+ip4_output_if_opt_src(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *dest,
+                      u8_t ttl, u8_t tos, u8_t proto, struct netif *netif, void *ip_options,
+                      u16_t optlen)
+{
+  return ip4_output_if_src_impl(p, src, dest, ttl, tos, proto, netif, 0,
+                               ip_options, optlen);
+}
+#endif /* IP_OPTIONS_SEND */
+
+#if LWIP_UDP
+/**
+ * Generate an IPv4 header with DF set and send through the selected netif.
+ * Return ERR_MSGSIZE if the datagram exceeds the IPv4 length limit or the
+ * interface MTU (when nonzero). No IP options or supplied headers.
+ */
+err_t
+ip4_output_if_src_dontfrag(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *dest,
+                          u8_t ttl, u8_t tos, u8_t proto, struct netif *netif)
+{
+  u32_t packet_len = (u32_t)p->tot_len + IP_HLEN;
+
+  LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ERROR("ip4_output_if_src_dontfrag: requires destination", dest != LWIP_IP_HDRINCL,
+             return ERR_ARG);
+  if ((packet_len > 0xffffU) || (netif->mtu && (packet_len > netif->mtu))) {
+    return ERR_MSGSIZE;
+  }
+  return ip4_output_if_src_impl(p, src, dest, ttl, tos, proto, netif, IP_DF
+#if IP_OPTIONS_SEND
+                               , NULL, 0
+#endif /* IP_OPTIONS_SEND */
+                               );
+}
+#endif /* LWIP_UDP */
 
 /**
  * Simple interface to ip_output_if. It finds the outgoing network

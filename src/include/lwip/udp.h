@@ -57,6 +57,10 @@ extern "C" {
 #define UDP_FLAGS_UDPLITE        0x02U
 #define UDP_FLAGS_CONNECTED      0x04U
 #define UDP_FLAGS_MULTICAST_LOOP 0x08U
+#if LWIP_IPV4
+/** Request IPv4 output with DF set. */
+#define UDP_FLAGS_DONTFRAG       0x10U
+#endif /* LWIP_IPV4 */
 
 struct udp_pcb;
 

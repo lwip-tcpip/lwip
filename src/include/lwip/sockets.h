@@ -280,6 +280,16 @@ struct linger {
 #define IP_TOS             1
 #define IP_TTL             2
 #define IP_PKTINFO         8
+#if LWIP_IPV4 && LWIP_UDP
+/* IPv4 UDP local-MTU policy. DONT (default) preserves normal output.
+ * DO sets DF and rejects datagrams exceeding the selected interface MTU
+ * (when nonzero) or the IPv4 length limit.
+ * Other modes return EINVAL; there is no learned path MTU cache.
+ * External socket headers must define these constants to use the option. */
+#define IP_MTU_DISCOVER    10
+#define IP_PMTUDISC_DONT   0
+#define IP_PMTUDISC_DO     2
+#endif /* LWIP_IPV4 && LWIP_UDP */
 
 #if LWIP_TCP
 /*
