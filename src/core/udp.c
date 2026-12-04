@@ -745,6 +745,16 @@ udp_sendto_if_src_chksum(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *d
   }
 #endif /* LWIP_IPV4 && IP_SOF_BROADCAST */
 
+#if LWIP_IPV4
+  /* Check the selected interface before allocating or prepending headers. */
+  if (IP_IS_V4(dst_ip) && udp_is_flag_set(pcb, UDP_FLAGS_DONTFRAG)) {
+    u32_t packet_len = (u32_t)p->tot_len + UDP_HLEN + IP_HLEN;
+    if ((packet_len > 0xffffU) || (netif->mtu && (packet_len > netif->mtu))) {
+      return ERR_MSGSIZE;
+    }
+  }
+#endif /* LWIP_IPV4 */
+
   /* if the PCB is not yet bound to a port, bind it here */
   if (pcb->local_port == 0) {
     LWIP_DEBUGF(UDP_DEBUG | LWIP_DBG_TRACE, ("udp_send: not yet bound to a port, binding now\n"));
@@ -893,7 +903,15 @@ udp_sendto_if_src_chksum(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *d
   LWIP_DEBUGF(UDP_DEBUG, ("udp_send: ip_output_if (,,,,0x%02"X16_F",)\n", (u16_t)ip_proto));
   /* output to IP */
   NETIF_SET_HINTS(netif, &(pcb->netif_hints));
-  err = ip_output_if_src(q, src_ip, dst_ip, ttl, pcb->tos, ip_proto, netif);
+#if LWIP_IPV4
+  if (IP_IS_V4(dst_ip) && udp_is_flag_set(pcb, UDP_FLAGS_DONTFRAG)) {
+    err = ip4_output_if_src_dontfrag(q, ip_2_ip4(src_ip), ip_2_ip4(dst_ip),
+                                    ttl, pcb->tos, ip_proto, netif);
+  } else
+#endif /* LWIP_IPV4 */
+  {
+    err = ip_output_if_src(q, src_ip, dst_ip, ttl, pcb->tos, ip_proto, netif);
+  }
   NETIF_RESET_HINTS(netif);
 
   /* @todo: must this be increased even if error occurred? */

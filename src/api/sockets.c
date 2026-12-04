@@ -3123,6 +3123,14 @@ lwip_getsockopt_impl(int s, int level, int optname, void *optval, socklen_t *opt
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_getsockopt(%d, IPPROTO_IP, IP_TOS) = %d\n",
                                       s, *(int *)optval));
           break;
+#if LWIP_IPV4 && LWIP_UDP && defined(IP_MTU_DISCOVER) && \
+    defined(IP_PMTUDISC_DONT) && defined(IP_PMTUDISC_DO)
+        case IP_MTU_DISCOVER:
+          LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, *optlen, int, NETCONN_UDP);
+          *(int *)optval = udp_is_flag_set(sock->conn->pcb.udp, UDP_FLAGS_DONTFRAG) ?
+                           IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
+          break;
+#endif /* IPv4 UDP IP_MTU_DISCOVER */
 #if LWIP_IPV4 && LWIP_MULTICAST_TX_OPTIONS && LWIP_UDP
         case IP_MULTICAST_TTL:
           LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB(sock, *optlen, u8_t);
@@ -3569,6 +3577,19 @@ lwip_setsockopt_impl(int s, int level, int optname, const void *optval, socklen_
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_setsockopt(%d, IPPROTO_IP, IP_TOS, ..)-> %d\n",
                                       s, sock->conn->pcb.ip->tos));
           break;
+#if LWIP_IPV4 && LWIP_UDP && defined(IP_MTU_DISCOVER) && \
+    defined(IP_PMTUDISC_DONT) && defined(IP_PMTUDISC_DO)
+        case IP_MTU_DISCOVER:
+          LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, optlen, int, NETCONN_UDP);
+          if (*(const int *)optval == IP_PMTUDISC_DO) {
+            udp_set_flags(sock->conn->pcb.udp, UDP_FLAGS_DONTFRAG);
+          } else if (*(const int *)optval == IP_PMTUDISC_DONT) {
+            udp_clear_flags(sock->conn->pcb.udp, UDP_FLAGS_DONTFRAG);
+          } else {
+            err = EINVAL;
+          }
+          break;
+#endif /* IPv4 UDP IP_MTU_DISCOVER */
 #if LWIP_NETBUF_RECVINFO
         case IP_PKTINFO:
           LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, optlen, int, NETCONN_UDP);
