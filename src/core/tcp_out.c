@@ -1642,8 +1642,8 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
     return ERR_VAL;
   }
 
-  /* Move all unacked segments to the head of the unsent queue.
-     However, give up if any of the unsent pbufs are still referenced by the
+  /* Move all unacked segments to the unsent queue.
+     However, give up if any of the unacked pbufs are still referenced by the
      netif driver due to deferred transmission. No point loading the link further
      if it is struggling to flush its buffered writes. */
   for (seg = pcb->unacked; seg->next != NULL; seg = seg->next) {
@@ -1656,16 +1656,38 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
     LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_rexmit_rto: segment busy\n"));
     return ERR_VAL;
   }
-  /* concatenate unsent queue after unacked queue */
-  seg->next = pcb->unsent;
-#if TCP_OVERSIZE_DBGCHECK
-  /* if last unsent changed, we need to update unsent_oversize */
-  if (pcb->unsent == NULL) {
-    pcb->unsent_oversize = seg->oversize_left;
+  /* If fast retransmit requeues the oldest segment and output fails, it stays
+     on unsent. Prepending unacked could put a later segment at the head,
+     outside the one-MSS congestion window used after a timeout. */
+  if ((pcb->unsent != NULL) &&
+      TCP_SEQ_LT(lwip_ntohl(pcb->unsent->tcphdr->seqno), lwip_ntohl(seg->tcphdr->seqno))) {
+    struct tcp_seg *unacked = pcb->unacked;
+    struct tcp_seg *unsent = pcb->unsent;
+    struct tcp_seg **link = &pcb->unsent;
+
+    /* Merge the two sorted queues in TCP sequence order. */
+    while ((unacked != NULL) && (unsent != NULL)) {
+      if (TCP_SEQ_LT(lwip_ntohl(unacked->tcphdr->seqno), lwip_ntohl(unsent->tcphdr->seqno))) {
+        *link = unacked;
+        unacked = unacked->next;
+      } else {
+        *link = unsent;
+        unsent = unsent->next;
+      }
+      link = &(*link)->next;
+    }
+    *link = (unacked != NULL) ? unacked : unsent;
+  } else {
+    /* The queues already follow each other in sequence order. */
+    seg->next = pcb->unsent;
+    pcb->unsent = pcb->unacked;
   }
-#endif /* TCP_OVERSIZE_DBGCHECK */
-  /* unsent queue is the concatenated queue (of unacked, unsent) */
-  pcb->unsent = pcb->unacked;
+#if TCP_OVERSIZE
+  if (seg->next == NULL) {
+    /* The new unsent tail has already been sent and has no usable oversize. */
+    pcb->unsent_oversize = 0;
+  }
+#endif /* TCP_OVERSIZE */
   /* unacked queue is now empty */
   pcb->unacked = NULL;
 
