@@ -231,7 +231,7 @@ lwip_tcp_conn_report(lwiperf_state_tcp_t *conn, enum lwiperf_report_type report_
 {
   /* Some paths (e.g., error callback on aborted PCBs or listeners) may have no conn_pcb.
    * Avoid dereferencing NULL here; callers that do not want a report should set report_fn = NULL. */
-  if ((conn != NULL) && (conn->report_fn != NULL) && (conn->conn_pcb == NULL)) {
+  if ((conn != NULL) && (conn->report_fn != NULL) && (conn->conn_pcb != NULL)) {
     u32_t now, duration_ms, bandwidth_kbitpsec;
     now = sys_now();
     duration_ms = now - conn->time_started;
