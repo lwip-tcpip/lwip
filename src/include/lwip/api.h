@@ -93,6 +93,13 @@ extern "C" {
 /** A FIN has been received but not passed to the application yet */
 #define NETCONN_FIN_RX_PENDING                0x80
 
+#if LWIP_NETBUF_RECVINFO && LWIP_UDP
+/** Record the IPv4 TOS of incoming datagrams. */
+#define NETCONN_RECVTOS    0x01
+/** Record the IPv6 traffic class of incoming datagrams. */
+#define NETCONN_RECVTCLASS 0x02
+#endif /* LWIP_NETBUF_RECVINFO && LWIP_UDP */
+
 /* Helpers to process several netconn_types by the same code */
 #define NETCONNTYPE_GROUP(t)         ((t)&0xF0)
 #define NETCONNTYPE_DATAGRAM(t)      ((t)&0xE0)
@@ -275,6 +282,10 @@ struct netconn {
 #endif /* LWIP_SO_LINGER */
   /** flags holding more netconn-internal state, see NETCONN_FLAG_* defines */
   u8_t flags;
+#if LWIP_NETBUF_RECVINFO && LWIP_UDP
+  /** Enabled traffic-class receive options (NETCONN_RECV*). */
+  u8_t recv_tclass_flags;
+#endif /* LWIP_NETBUF_RECVINFO && LWIP_UDP */
 #if LWIP_TCP
   /** TCP: when data passed to netconn_write doesn't fit into the send buffer,
       this temporarily stores the message.

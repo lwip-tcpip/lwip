@@ -259,6 +259,7 @@ recv_udp(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     ip_addr_set(&buf->addr, addr);
     buf->port = port;
 #if LWIP_NETBUF_RECVINFO
+    buf->flags = 0;
     if (conn->flags & NETCONN_FLAG_PKTINFO) {
       /* get the UDP header - always in the first pbuf, ensured by udp_input */
       const struct udp_hdr *udphdr = (const struct udp_hdr *)ip_next_header_ptr();
@@ -266,6 +267,18 @@ recv_udp(void *arg, struct udp_pcb *pcb, struct pbuf *p,
       ip_addr_set(&buf->toaddr, ip_current_dest_addr());
       buf->toport_chksum = udphdr->dest;
     }
+#if LWIP_IPV6
+    if (ip_current_is_v6() && (conn->recv_tclass_flags & NETCONN_RECVTCLASS)) {
+      buf->tclass = (u8_t)IP6H_TC(ip6_current_header());
+      buf->flags |= NETBUF_FLAG_TCLASS;
+    }
+#endif /* LWIP_IPV6 */
+#if LWIP_IPV4
+    if (!ip_current_is_v6() && (conn->recv_tclass_flags & NETCONN_RECVTOS)) {
+      buf->tclass = IPH_TOS(ip4_current_header());
+      buf->flags |= NETBUF_FLAG_TOS;
+    }
+#endif /* LWIP_IPV4 */
 #endif /* LWIP_NETBUF_RECVINFO */
   }
 
@@ -719,6 +732,9 @@ netconn_alloc(enum netconn_type t, netconn_callback callback)
   conn->pending_err = ERR_OK;
   conn->type = t;
   conn->pcb.tcp = NULL;
+#if LWIP_NETBUF_RECVINFO && LWIP_UDP
+  conn->recv_tclass_flags = 0;
+#endif /* LWIP_NETBUF_RECVINFO && LWIP_UDP */
 #if LWIP_NETCONN_FULLDUPLEX
   conn->mbox_threads_waiting = 0;
 #endif

@@ -544,7 +544,7 @@ static void test_sockets_msgapi_udp(int domain)
   fail_unless(ret == 0);
 }
 
-#if LWIP_IPV4
+#if LWIP_IPV4 && LWIP_NETBUF_RECVINFO
 static void test_sockets_msgapi_cmsg(int domain)
 {
   int s, ret, enable;
@@ -632,7 +632,375 @@ static void test_sockets_msgapi_cmsg(int domain)
   ret = lwip_close(s);
   fail_unless(ret == 0);
 }
+#endif /* LWIP_IPV4 && LWIP_NETBUF_RECVINFO */
+
+#if LWIP_UDP
+static void
+test_sockets_tclass_option(int s, int level, int optname, int enable, int expected_errno)
+{
+  int ret, value = -1;
+  socklen_t optlen = sizeof(value);
+
+  ret = lwip_setsockopt(s, level, optname, &enable, sizeof(enable));
+  if (expected_errno != 0) {
+    fail_unless(ret == -1 && errno == expected_errno);
+  } else {
+    fail_unless(ret == 0);
+  }
+
+  ret = lwip_getsockopt(s, level, optname, &value, &optlen);
+  if (expected_errno != 0) {
+    fail_unless(ret == -1 && errno == expected_errno);
+  } else {
+    fail_unless(ret == 0);
+    fail_unless(value == enable);
+  }
+}
+
+static void
+test_sockets_tclass_options_domain(int domain, int level, int optname)
+{
+  int s;
+#if LWIP_NETBUF_RECVINFO
+  int value = -1;
+  socklen_t optlen = sizeof(value);
+#endif
+
+  s = test_sockets_alloc_socket_nonblocking(domain, SOCK_DGRAM);
+  fail_unless(s >= 0);
+#if LWIP_NETBUF_RECVINFO
+  fail_unless(lwip_getsockopt(s, level, optname, &value, &optlen) == 0);
+  fail_unless(value == 0);
+  test_sockets_tclass_option(s, level, optname, 1, 0);
+  test_sockets_tclass_option(s, level, optname, 0, 0);
+#else
+  test_sockets_tclass_option(s, level, optname, 1, ENOPROTOOPT);
+#endif /* LWIP_NETBUF_RECVINFO */
+  fail_unless(lwip_close(s) == 0);
+
+#if LWIP_TCP
+  s = test_sockets_alloc_socket_nonblocking(domain, SOCK_STREAM);
+  fail_unless(s >= 0);
+  test_sockets_tclass_option(s, level, optname, 1, ENOPROTOOPT);
+  fail_unless(lwip_close(s) == 0);
+#endif /* LWIP_TCP */
+
+#if LWIP_RAW
+  s = lwip_socket(domain, SOCK_RAW, IPPROTO_UDP);
+  fail_unless(s >= 0);
+  test_sockets_tclass_option(s, level, optname, 1, ENOPROTOOPT);
+  fail_unless(lwip_close(s) == 0);
+#endif /* LWIP_RAW */
+}
+
+START_TEST(test_sockets_traffic_class_options)
+{
+  LWIP_UNUSED_ARG(_i);
+#if LWIP_IPV4
+  test_sockets_tclass_options_domain(AF_INET, IPPROTO_IP, IP_RECVTOS);
 #endif /* LWIP_IPV4 */
+#if LWIP_IPV6
+  test_sockets_tclass_options_domain(AF_INET6, IPPROTO_IPV6, IPV6_RECVTCLASS);
+#endif /* LWIP_IPV6 */
+#if LWIP_IPV4 && LWIP_IPV6 && LWIP_NETBUF_RECVINFO
+  {
+    int s = test_sockets_alloc_socket_nonblocking(AF_INET, SOCK_DGRAM);
+    fail_unless(s >= 0);
+    test_sockets_tclass_option(s, IPPROTO_IPV6, IPV6_RECVTCLASS, 1, ENOPROTOOPT);
+    fail_unless(lwip_close(s) == 0);
+  }
+#endif /* LWIP_IPV4 && LWIP_IPV6 && LWIP_NETBUF_RECVINFO */
+}
+END_TEST
+
+#if LWIP_NETBUF_RECVINFO
+enum test_sockets_tclass_expect {
+  TCLASS_NONE,
+  TCLASS_VALUE,
+  TCLASS_TRUNCATED,
+#if LWIP_IPV4
+  TCLASS_WITH_PKTINFO,
+  TCLASS_WITH_PKTINFO_TRUNCATED
+#endif /* LWIP_IPV4 */
+};
+
+static int
+test_sockets_tclass_bind(int domain, struct sockaddr_storage *addr, socklen_t *addrlen)
+{
+  int s = test_sockets_alloc_socket_nonblocking(domain, SOCK_DGRAM);
+
+  fail_unless(s >= 0);
+  test_sockets_init_loopback_addr(domain, addr, addrlen);
+  fail_unless(lwip_bind(s, (struct sockaddr *)addr, *addrlen) == 0);
+  fail_unless(lwip_getsockname(s, (struct sockaddr *)addr, addrlen) == 0);
+  return s;
+}
+
+static void
+test_sockets_tclass_send(int s, const struct sockaddr *dest, socklen_t destlen, int value)
+{
+  const u8_t data = 0x42;
+
+  /* IP_TOS sets the shared IP PCB traffic class for both IP versions. */
+  fail_unless(lwip_setsockopt(s, IPPROTO_IP, IP_TOS, &value, sizeof(value)) == 0);
+  fail_unless(lwip_sendto(s, &data, sizeof(data), 0, dest, destlen) == sizeof(data));
+  tcpip_thread_poll_one();
+}
+
+static void
+test_sockets_tclass_receive(int s, int domain, int value, int flags,
+                            enum test_sockets_tclass_expect expect,
+                            struct sockaddr_storage *source)
+{
+  struct iovec iov;
+  struct msghdr msg;
+  struct cmsghdr *cmsg;
+  union {
+    struct cmsghdr align;
+#if LWIP_IPV4
+    u8_t data[CMSG_SPACE(sizeof(int)) + CMSG_SPACE(sizeof(struct in_pktinfo))];
+#else
+    u8_t data[CMSG_SPACE(sizeof(int))];
+#endif /* LWIP_IPV4 */
+  } control;
+  u8_t received;
+  size_t control_used = 0;
+  int truncated = expect == TCLASS_TRUNCATED;
+  int has_tclass = expect == TCLASS_VALUE;
+
+  memset(&msg, 0, sizeof(msg));
+  iov.iov_base = &received;
+  iov.iov_len = sizeof(received);
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_name = source;
+  msg.msg_namelen = source != NULL ? sizeof(*source) : 0;
+  msg.msg_control = control.data;
+  msg.msg_controllen = sizeof(control.data);
+  if (expect == TCLASS_TRUNCATED) {
+    msg.msg_controllen = 0;
+  }
+#if LWIP_IPV4
+  if (expect == TCLASS_WITH_PKTINFO_TRUNCATED) {
+    msg.msg_controllen = CMSG_SPACE(sizeof(struct in_pktinfo));
+    truncated = 1;
+  }
+  if (expect == TCLASS_WITH_PKTINFO) {
+    has_tclass = 1;
+  }
+#endif /* LWIP_IPV4 */
+
+  fail_unless(lwip_recvmsg(s, &msg, flags) == sizeof(received));
+  fail_unless(received == 0x42);
+  fail_unless(!!(msg.msg_flags & MSG_CTRUNC) == truncated);
+  cmsg = CMSG_FIRSTHDR(&msg);
+#if LWIP_IPV4
+  if (expect == TCLASS_WITH_PKTINFO || expect == TCLASS_WITH_PKTINFO_TRUNCATED) {
+    struct in_pktinfo pktinfo;
+
+    fail_unless(cmsg != NULL);
+    fail_unless(cmsg->cmsg_level == IPPROTO_IP);
+    fail_unless(cmsg->cmsg_type == IP_PKTINFO);
+    fail_unless(cmsg->cmsg_len == CMSG_LEN(sizeof(pktinfo)));
+    MEMCPY(&pktinfo, CMSG_DATA(cmsg), sizeof(pktinfo));
+    fail_unless(pktinfo.ipi_ifindex == 1);
+    fail_unless(pktinfo.ipi_addr.s_addr == PP_HTONL(INADDR_LOOPBACK));
+    control_used += CMSG_SPACE(sizeof(pktinfo));
+    cmsg = CMSG_NXTHDR(&msg, cmsg);
+  }
+#endif /* LWIP_IPV4 */
+  if (has_tclass) {
+    fail_unless(cmsg != NULL);
+#if LWIP_IPV4
+    if (domain == AF_INET) {
+      fail_unless(cmsg->cmsg_level == IPPROTO_IP);
+      fail_unless(cmsg->cmsg_type == IP_TOS);
+      fail_unless(cmsg->cmsg_len == CMSG_LEN(sizeof(u8_t)));
+      fail_unless(*(u8_t *)CMSG_DATA(cmsg) == value);
+      control_used += CMSG_SPACE(sizeof(u8_t));
+    } else
+#endif /* LWIP_IPV4 */
+    {
+#if LWIP_IPV6
+      int received_tclass;
+      fail_unless(domain == AF_INET6);
+      fail_unless(cmsg->cmsg_level == IPPROTO_IPV6);
+      fail_unless(cmsg->cmsg_type == IPV6_TCLASS);
+      fail_unless(cmsg->cmsg_len == CMSG_LEN(sizeof(received_tclass)));
+      MEMCPY(&received_tclass, CMSG_DATA(cmsg), sizeof(received_tclass));
+      fail_unless(received_tclass == value);
+      control_used += CMSG_SPACE(sizeof(received_tclass));
+#endif /* LWIP_IPV6 */
+    }
+    cmsg = CMSG_NXTHDR(&msg, cmsg);
+  }
+  fail_unless(cmsg == NULL);
+  fail_unless(msg.msg_controllen == control_used);
+}
+
+static void
+test_sockets_tclass_receive_domain(int domain, int level, int optname)
+{
+  int s;
+  struct sockaddr_storage addr;
+  socklen_t addrlen;
+  const int value = 0x2a;
+
+  s = test_sockets_tclass_bind(domain, &addr, &addrlen);
+
+  /* Default disabled. */
+  test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, value);
+  test_sockets_tclass_receive(s, domain, value, 0, TCLASS_NONE, NULL);
+
+  /* Enabled, then a control buffer with no room for metadata. */
+  test_sockets_tclass_option(s, level, optname, 1, 0);
+  test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, value);
+  test_sockets_tclass_receive(s, domain, value, 0, TCLASS_VALUE, NULL);
+  test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, value);
+  test_sockets_tclass_receive(s, domain, value, 0, TCLASS_TRUNCATED, NULL);
+
+  /* Disabled after previously enabling the option. */
+  test_sockets_tclass_option(s, level, optname, 0, 0);
+  test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, value);
+  test_sockets_tclass_receive(s, domain, value, 0, TCLASS_NONE, NULL);
+
+#if LWIP_IPV4
+  if (domain == AF_INET) {
+    /* Packet info and TOS share the ancillary data buffer. */
+    test_sockets_tclass_option(s, level, optname, 1, 0);
+    {
+      int enable = 1;
+      fail_unless(lwip_setsockopt(s, IPPROTO_IP, IP_PKTINFO, &enable, sizeof(enable)) == 0);
+    }
+    test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, value);
+    test_sockets_tclass_receive(s, domain, value, 0, TCLASS_WITH_PKTINFO, NULL);
+    test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, value);
+    test_sockets_tclass_receive(s, domain, value, 0, TCLASS_WITH_PKTINFO_TRUNCATED, NULL);
+  }
+#endif /* LWIP_IPV4 */
+  fail_unless(lwip_close(s) == 0);
+}
+
+static void
+test_sockets_tclass_queued_domain(int domain, int level, int optname)
+{
+  int s;
+  struct sockaddr_storage addr;
+  socklen_t addrlen;
+  const int first = 0x2a, second = 0x63;
+
+  s = test_sockets_tclass_bind(domain, &addr, &addrlen);
+
+  /* Options apply when a datagram is queued, not when it is read. */
+  test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, first);
+  test_sockets_tclass_option(s, level, optname, 1, 0);
+  test_sockets_tclass_receive(s, domain, first, 0, TCLASS_NONE, NULL);
+
+  test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, first);
+  test_sockets_tclass_option(s, level, optname, 0, 0);
+  test_sockets_tclass_receive(s, domain, first, 0, TCLASS_VALUE, NULL);
+
+  /* Each queued datagram retains its own traffic class, including on peek. */
+  test_sockets_tclass_option(s, level, optname, 1, 0);
+  test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, first);
+  test_sockets_tclass_send(s, (struct sockaddr *)&addr, addrlen, second);
+  test_sockets_tclass_receive(s, domain, first, MSG_PEEK, TCLASS_VALUE, NULL);
+  test_sockets_tclass_receive(s, domain, first, 0, TCLASS_VALUE, NULL);
+  test_sockets_tclass_receive(s, domain, second, 0, TCLASS_VALUE, NULL);
+  fail_unless(lwip_close(s) == 0);
+}
+
+START_TEST(test_sockets_traffic_class)
+{
+  LWIP_UNUSED_ARG(_i);
+#if LWIP_IPV4
+  test_sockets_tclass_receive_domain(AF_INET, IPPROTO_IP, IP_RECVTOS);
+#endif /* LWIP_IPV4 */
+#if LWIP_IPV6
+  test_sockets_tclass_receive_domain(AF_INET6, IPPROTO_IPV6, IPV6_RECVTCLASS);
+#endif /* LWIP_IPV6 */
+}
+END_TEST
+
+START_TEST(test_sockets_traffic_class_queued)
+{
+  LWIP_UNUSED_ARG(_i);
+#if LWIP_IPV4
+  test_sockets_tclass_queued_domain(AF_INET, IPPROTO_IP, IP_RECVTOS);
+#endif /* LWIP_IPV4 */
+#if LWIP_IPV6
+  test_sockets_tclass_queued_domain(AF_INET6, IPPROTO_IPV6, IPV6_RECVTCLASS);
+#endif /* LWIP_IPV6 */
+}
+END_TEST
+
+#if LWIP_IPV4 && LWIP_IPV6
+START_TEST(test_sockets_traffic_class_dualstack)
+{
+  int sender4, sender6, receiver;
+  const int first = 0x2a, second = 0x63;
+  struct sockaddr_in6 local, dest6;
+  struct sockaddr_in dest4;
+  struct sockaddr_storage source;
+  struct in6_addr loopback = IN6ADDR_LOOPBACK_INIT;
+  socklen_t addrlen;
+  LWIP_UNUSED_ARG(_i);
+
+  receiver = test_sockets_alloc_socket_nonblocking(AF_INET6, SOCK_DGRAM);
+  sender4 = test_sockets_alloc_socket_nonblocking(AF_INET, SOCK_DGRAM);
+  sender6 = test_sockets_alloc_socket_nonblocking(AF_INET6, SOCK_DGRAM);
+  fail_unless(receiver >= 0 && sender4 >= 0 && sender6 >= 0);
+  memset(&local, 0, sizeof(local));
+  local.sin6_family = AF_INET6;
+  fail_unless(lwip_bind(receiver, (struct sockaddr *)&local, sizeof(local)) == 0);
+  addrlen = sizeof(local);
+  fail_unless(lwip_getsockname(receiver, (struct sockaddr *)&local, &addrlen) == 0);
+
+  memset(&dest4, 0, sizeof(dest4));
+  dest4.sin_family = AF_INET;
+  dest4.sin_port = local.sin6_port;
+  dest4.sin_addr.s_addr = PP_HTONL(INADDR_LOOPBACK);
+  memset(&dest6, 0, sizeof(dest6));
+  dest6.sin6_family = AF_INET6;
+  dest6.sin6_port = local.sin6_port;
+  dest6.sin6_addr = loopback;
+
+  /* IPv4 and IPv6 receive options are independent on a dual-stack socket. */
+  test_sockets_tclass_option(receiver, IPPROTO_IP, IP_RECVTOS, 1, 0);
+  test_sockets_tclass_send(sender4, (struct sockaddr *)&dest4, sizeof(dest4), first);
+  test_sockets_tclass_send(sender6, (struct sockaddr *)&dest6, sizeof(dest6), second);
+  test_sockets_tclass_receive(receiver, AF_INET, first, 0, TCLASS_VALUE, &source);
+  test_sockets_tclass_receive(receiver, AF_INET6, second, 0, TCLASS_NONE, &source);
+
+  test_sockets_tclass_option(receiver, IPPROTO_IP, IP_RECVTOS, 0, 0);
+  test_sockets_tclass_option(receiver, IPPROTO_IPV6, IPV6_RECVTCLASS, 1, 0);
+  test_sockets_tclass_send(sender4, (struct sockaddr *)&dest4, sizeof(dest4), first);
+  test_sockets_tclass_send(sender6, (struct sockaddr *)&dest6, sizeof(dest6), second);
+  test_sockets_tclass_receive(receiver, AF_INET, first, 0, TCLASS_NONE, &source);
+  test_sockets_tclass_receive(receiver, AF_INET6, second, 0, TCLASS_VALUE, &source);
+
+  /* Mixed datagrams and repeated reads preserve the original IP family. */
+  test_sockets_tclass_option(receiver, IPPROTO_IP, IP_RECVTOS, 1, 0);
+  test_sockets_tclass_send(sender4, (struct sockaddr *)&dest4, sizeof(dest4), first);
+  test_sockets_tclass_send(sender6, (struct sockaddr *)&dest6, sizeof(dest6), second);
+  test_sockets_tclass_receive(receiver, AF_INET, first, MSG_PEEK, TCLASS_VALUE, &source);
+  fail_unless(source.ss_family == AF_INET6);
+  fail_unless(IN6_IS_ADDR_V4MAPPED(&((struct sockaddr_in6 *)&source)->sin6_addr));
+  test_sockets_tclass_receive(receiver, AF_INET, first, 0, TCLASS_VALUE, &source);
+  fail_unless(source.ss_family == AF_INET6);
+  fail_unless(IN6_IS_ADDR_V4MAPPED(&((struct sockaddr_in6 *)&source)->sin6_addr));
+  test_sockets_tclass_receive(receiver, AF_INET6, second, 0, TCLASS_VALUE, &source);
+  fail_unless(source.ss_family == AF_INET6);
+  fail_unless(!IN6_IS_ADDR_V4MAPPED(&((struct sockaddr_in6 *)&source)->sin6_addr));
+
+  fail_unless(lwip_close(sender4) == 0);
+  fail_unless(lwip_close(sender6) == 0);
+  fail_unless(lwip_close(receiver) == 0);
+}
+END_TEST
+#endif /* LWIP_IPV4 && LWIP_IPV6 */
+#endif /* LWIP_NETBUF_RECVINFO */
+#endif /* LWIP_UDP */
 
 START_TEST(test_sockets_msgapis)
 {
@@ -640,8 +1008,10 @@ START_TEST(test_sockets_msgapis)
 #if LWIP_IPV4
   test_sockets_msgapi_udp(AF_INET);
   test_sockets_msgapi_tcp(AF_INET);
+#if LWIP_NETBUF_RECVINFO
   test_sockets_msgapi_cmsg(AF_INET);
-#endif
+#endif /* LWIP_NETBUF_RECVINFO */
+#endif /* LWIP_IPV4 */
 #if LWIP_IPV6
   test_sockets_msgapi_udp(AF_INET6);
   test_sockets_msgapi_tcp(AF_INET6);
@@ -836,6 +1206,16 @@ sockets_suite(void)
     TESTFUNC(test_sockets_basics),
     TESTFUNC(test_sockets_allfunctions_basic),
     TESTFUNC(test_sockets_msgapis),
+#if LWIP_UDP
+    TESTFUNC(test_sockets_traffic_class_options),
+#if LWIP_NETBUF_RECVINFO
+    TESTFUNC(test_sockets_traffic_class),
+    TESTFUNC(test_sockets_traffic_class_queued),
+#if LWIP_IPV4 && LWIP_IPV6
+    TESTFUNC(test_sockets_traffic_class_dualstack),
+#endif /* LWIP_IPV4 && LWIP_IPV6 */
+#endif /* LWIP_NETBUF_RECVINFO */
+#endif /* LWIP_UDP */
     TESTFUNC(test_sockets_select),
     TESTFUNC(test_sockets_recv_after_rst),
   };

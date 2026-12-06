@@ -1255,7 +1255,12 @@
 #endif
 
 /**
- * LWIP_NETBUF_RECVINFO==1: append destination addr and port to every netbuf.
+ * LWIP_NETBUF_RECVINFO==1: retain destination address and port in UDP
+ * netbufs and support the IP_RECVTOS and IPV6_RECVTCLASS socket options.
+ * Both traffic-class options are disabled by default. When enabled, recvmsg()
+ * returns IP_TOS (u8_t) or IPV6_TCLASS (int) ancillary data, respectively.
+ * As with packet info, the options apply to newly received datagrams;
+ * changing them does not affect datagrams already queued.
  */
 #if !defined LWIP_NETBUF_RECVINFO || defined __DOXYGEN__
 #define LWIP_NETBUF_RECVINFO            0
