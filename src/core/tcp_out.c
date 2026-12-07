@@ -444,13 +444,13 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
        agreed about it with the remote host. */
     optflags = TF_SEG_OPTS_TS;
     optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(TF_SEG_OPTS_TS, pcb);
-    /* ensure that segments can hold at least one data byte... */
-    mss_local = LWIP_MAX(mss_local, LWIP_TCP_OPT_LEN_TS + 1);
   } else
 #endif /* LWIP_TCP_TIMESTAMPS */
   {
     optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(0, pcb);
   }
+  /* ensure that segments can hold their options and at least one data byte */
+  mss_local = LWIP_MAX(mss_local, (u16_t)(optlen + 1));
 
 
   /*
@@ -484,10 +484,17 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
     for (last_unsent = pcb->unsent; last_unsent->next != NULL;
          last_unsent = last_unsent->next);
 
-    /* Usable space at the end of the last unsent segment */
+    /* Usable space at the end of the last unsent segment. mss_local can be
+       lower than the size this segment was built with: the peer may have
+       advertised its first (small) window since, which lowers
+       snd_wnd_max / 2. Queued segments are not resegmented here, they just
+       cannot grow any further. */
     unsent_optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(last_unsent->flags, pcb);
-    LWIP_ASSERT("mss_local is too small", mss_local >= last_unsent->len + unsent_optlen);
-    space = mss_local - (last_unsent->len + unsent_optlen);
+    if (mss_local > last_unsent->len + unsent_optlen) {
+      space = (u16_t)(mss_local - (last_unsent->len + unsent_optlen));
+    } else {
+      space = 0;
+    }
 
     /*
      * Phase 1: Copy data directly into an oversized pbuf.
@@ -504,12 +511,16 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
 #endif /* TCP_OVERSIZE_DBGCHECK */
     oversize = pcb->unsent_oversize;
     if (oversize > 0) {
-      LWIP_ASSERT("inconsistent oversize vs. space", oversize <= space);
       seg = last_unsent;
       oversize_used = LWIP_MIN(space, LWIP_MIN(oversize, len));
       pos += oversize_used;
       oversize -= oversize_used;
       space -= oversize_used;
+      if (pos < len) {
+        /* the preallocated tail is larger than the segment may still grow:
+           leave the rest of it unused, new segments take the data */
+        oversize = 0;
+      }
     }
     /* now we are either finished or oversize is zero */
     LWIP_ASSERT("inconsistent oversize vs. len", (oversize == 0) || (pos == len));
@@ -873,7 +884,8 @@ tcp_split_unsent_seg(struct tcp_pcb *pcb, u16_t split)
   /* Remove since checksum is not stored until after tcp_create_segment() */
   optflags &= ~TF_SEG_DATA_CHECKSUMMED;
 #endif /* TCP_CHECKSUM_ON_COPY */
-  optlen = LWIP_TCP_OPT_LENGTH(optflags);
+  /* the same option length tcp_create_segment() reserves, hook included */
+  optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(optflags, pcb);
   remainder = useg->len - split;
 
   /* Create new pbuf for the remainder of the split */
@@ -935,7 +947,8 @@ tcp_split_unsent_seg(struct tcp_pcb *pcb, u16_t split)
   successfully because we are modifying the original segment */
   pbuf_realloc(useg->p, useg->p->tot_len - remainder);
   useg->len -= remainder;
-  TCPH_SET_FLAG(useg->tcphdr, split_flags);
+  /* replace the flags: PSH and FIN move to the remainder */
+  TCPH_FLAGS_SET(useg->tcphdr, split_flags);
 #if TCP_OVERSIZE_DBGCHECK
   /* By trimming, realloc may have actually shrunk the pbuf, so clear oversize_left */
   useg->oversize_left = 0;

@@ -1781,6 +1781,371 @@ START_TEST(test_tcp_syn_rcvd_ack_seq_window)
 }
 END_TEST
 
+/** Test that a peer cannot lower the segment size under data that is already
+ * queued: the MSS option is only read from a SYN (RFC 9293, 3.2). */
+START_TEST(test_tcp_mss_option_only_in_syn)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct pbuf* p;
+  err_t err;
+  /* MSS 1, in an option list of a multiple of 4 bytes */
+  u8_t opts[4] = { 0x02, 0x04, 0x00, 0x01 };
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->mss = TCP_MSS;
+  /* the peer's window is closed, so what we write stays on the unsent queue */
+  pcb->snd_wnd = 0;
+  pcb->snd_wnd_max = 0;
+  err = tcp_write(pcb, tx_data, TCP_MSS, TCP_WRITE_FLAG_COPY);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->unsent != NULL);
+
+  /* an established segment carrying an MSS option leaves the size alone */
+  p = tcp_create_rx_segment_opt(pcb, NULL, 0, 0, 0, TCP_ACK, 0, opts, sizeof(opts));
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT(pcb->mss == TCP_MSS);
+
+  /* and the next write still works over the queued segment */
+  err = tcp_write(pcb, tx_data, 1, TCP_WRITE_FLAG_COPY);
+  EXPECT(err == ERR_OK);
+
+  tcp_abort(pcb);
+}
+END_TEST
+
+/** Test that a window smaller than the queued segment doesn't break tcp_write:
+ * lwIP sizes new segments with snd_wnd_max / 2 and doesn't resegment what is
+ * already queued. */
+START_TEST(test_tcp_write_after_small_window)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct pbuf* p;
+  err_t err;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->mss = TCP_MSS;
+  /* no window seen yet: the segment below is built with pcb->mss */
+  pcb->snd_wnd = 0;
+  pcb->snd_wnd_max = 0;
+  err = tcp_write(pcb, tx_data, TCP_MSS, TCP_WRITE_FLAG_COPY);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->unsent != NULL);
+
+  /* the peer's first window is smaller than twice that segment */
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 0, TCP_ACK, TCP_MSS / 4);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+
+  err = tcp_write(pcb, tx_data, 1, TCP_WRITE_FLAG_COPY);
+  EXPECT(err == ERR_OK);
+
+  tcp_abort(pcb);
+}
+END_TEST
+
+#if TCP_OVERSIZE
+/** The same, with room preallocated past the queued segment: the new segment
+ * size leaves room for part of that tail but not all of it. The bytes queued
+ * must still be exactly the bytes written, in order. */
+START_TEST(test_tcp_write_after_small_window_oversize)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct tcp_seg* seg;
+  struct pbuf* p;
+  err_t err;
+  u16_t first = TCP_MSS / 2;
+  u16_t queued = 0;
+  static u8_t out[TCP_MSS * 2];
+  size_t i;
+  LWIP_UNUSED_ARG(_i);
+
+  for (i = 0; i < sizeof(tx_data); i++) {
+    tx_data[i] = (u8_t)i;
+  }
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->mss = TCP_MSS;
+  pcb->snd_wnd = 0;
+  pcb->snd_wnd_max = 0;
+  /* TCP_WRITE_FLAG_MORE keeps the rest of the segment preallocated */
+  err = tcp_write(pcb, tx_data, first, TCP_WRITE_FLAG_COPY | TCP_WRITE_FLAG_MORE);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->unsent != NULL);
+  EXPECT_RET(pcb->unsent_oversize > 0);
+
+  /* half this window is more than the queued bytes, less than bytes + tail */
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 0, TCP_ACK, (u16_t)(3 * first));
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+
+  err = tcp_write(pcb, &tx_data[first], TCP_MSS, TCP_WRITE_FLAG_COPY);
+  EXPECT(err == ERR_OK);
+  for (seg = pcb->unsent; seg != NULL; seg = seg->next) {
+    EXPECT_RET((size_t)(queued + seg->len) <= sizeof(out));
+    EXPECT(pbuf_copy_partial(seg->p, &out[queued], seg->len, (u16_t)(seg->p->tot_len - seg->len)) == seg->len);
+    queued = (u16_t)(queued + seg->len);
+  }
+  EXPECT(queued == first + TCP_MSS);
+  EXPECT(memcmp(out, tx_data, queued) == 0);
+
+  tcp_abort(pcb);
+}
+END_TEST
+
+/** The same, then data passed by reference: the preallocated tail that no
+ * longer fits must not be carried over to that segment, or the next write
+ * would copy into the memory after the caller's data. */
+START_TEST(test_tcp_write_nocopy_after_small_window_oversize)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct pbuf* p;
+  err_t err;
+  u16_t first = TCP_MSS / 2;
+  /* 8 bytes sent by reference, followed by 8 the stack must not touch */
+  static u8_t ref[16];
+  u8_t after[8];
+  LWIP_UNUSED_ARG(_i);
+
+  memset(ref, 0x5a, sizeof(ref));
+  memcpy(after, &ref[8], sizeof(after));
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->mss = TCP_MSS;
+  pcb->snd_wnd = 0;
+  pcb->snd_wnd_max = 0;
+  err = tcp_write(pcb, tx_data, first, TCP_WRITE_FLAG_COPY | TCP_WRITE_FLAG_MORE);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->unsent_oversize > 0);
+
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 0, TCP_ACK, (u16_t)(first + (first / 2)));
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+
+  err = tcp_write(pcb, ref, 8, 0);
+  EXPECT(err == ERR_OK);
+  err = tcp_write(pcb, tx_data, 8, TCP_WRITE_FLAG_COPY);
+  EXPECT(err == ERR_OK);
+  EXPECT(memcmp(&ref[8], after, sizeof(after)) == 0);
+
+  tcp_abort(pcb);
+}
+END_TEST
+#endif /* TCP_OVERSIZE */
+
+#if LWIP_TCP_TIMESTAMPS
+/** With timestamps on, a peer MSS below the option length still gives
+ * segments that carry one data byte each, not one oversized segment. */
+START_TEST(test_tcp_write_small_mss_timestamps)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct tcp_seg* seg;
+  err_t err;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  tcp_set_flags(pcb, TF_TIMESTAMP);
+  /* a peer MSS between the bare and the padded timestamp option length */
+  pcb->mss = LWIP_TCP_OPT_LEN_TS + 1;
+  pcb->snd_wnd = 0;
+  pcb->snd_wnd_max = 0;
+  err = tcp_write(pcb, tx_data, 4, TCP_WRITE_FLAG_COPY);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->unsent != NULL);
+  for (seg = pcb->unsent; seg != NULL; seg = seg->next) {
+    EXPECT(seg->len == 1);
+  }
+
+  tcp_abort(pcb);
+}
+END_TEST
+#endif /* LWIP_TCP_TIMESTAMPS */
+
+/** Data written before the handshake completes is sized before the peer's MSS
+ * is known. When the SYN-ACK brings a smaller MSS and a window that cannot
+ * take that data, the persist timer splits off one MSS of it. */
+START_TEST(test_tcp_persist_split_after_synack_mss)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct pbuf* p;
+  err_t err;
+  size_t i;
+  const u16_t peer_mss = 100;
+  u8_t opts[4] = { 0x02, 0x04, 0x00, 0x00 };
+  LWIP_UNUSED_ARG(_i);
+
+  opts[2] = (u8_t)(peer_mss >> 8);
+  opts[3] = (u8_t)(peer_mss & 0xff);
+  for (i = 0; i < TCP_MSS; i++) {
+    tx_data[i] = (u8_t)i;
+  }
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  err = tcp_connect(pcb, &test_remote_ip, TEST_REMOTE_PORT, NULL);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->state == SYN_SENT);
+  err = tcp_write(pcb, tx_data, TCP_MSS, TCP_WRITE_FLAG_COPY);
+  EXPECT_RET(err == ERR_OK);
+
+  /* the SYN-ACK: a smaller MSS, and a window of three such segments */
+  p = tcp_create_rx_segment_opt(pcb, NULL, 0, 0, pcb->snd_nxt - pcb->lastack,
+    TCP_SYN | TCP_ACK, (u16_t)(3 * peer_mss), opts, sizeof(opts));
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT_RET(pcb->state == ESTABLISHED);
+  EXPECT_RET(pcb->unsent != NULL);
+
+  memset(&txcounters, 0, sizeof(txcounters));
+  for (i = 0; (i < 64) && (txcounters.num_tx_calls == 0); i++) {
+    test_tcp_tmr();
+  }
+  EXPECT(txcounters.num_tx_calls == 1);
+  EXPECT(txcounters.num_tx_bytes == 40U + peer_mss);
+
+  tcp_abort(pcb);
+}
+END_TEST
+
+/** An effective MSS of zero (a path MTU no larger than the IP and TCP
+ * headers) leaves nothing to split: the persist timer must keep the queued
+ * data instead of asserting. */
+START_TEST(test_tcp_persist_zero_mss)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct pbuf* p;
+  err_t err;
+  size_t i;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  /* what tcp_eff_send_mss() and the initial window give such a path */
+  pcb->mss = 0;
+  pcb->cwnd = 0;
+  pcb->snd_wnd = 0;
+  pcb->snd_wnd_max = 0;
+  err = tcp_write(pcb, tx_data, 4, TCP_WRITE_FLAG_COPY);
+  EXPECT_RET(err == ERR_OK);
+  err = tcp_output(pcb);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->persist_backoff > 0);
+
+  /* the peer opens its window, the persist timer runs */
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 0, TCP_ACK, 1);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  for (i = 0; i < 64; i++) {
+    test_tcp_tmr();
+  }
+  EXPECT(pcb->unsent != NULL);
+  EXPECT(counters.err_calls == 0);
+
+  tcp_abort(pcb);
+}
+END_TEST
+
+/** The persist timer splits a queued segment that carries FIN: every byte
+ * stays queued, and only the last piece carries FIN. */
+START_TEST(test_tcp_persist_split_fin)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct pbuf* p;
+  err_t err;
+  size_t i;
+  u16_t len = TCP_MSS / 2;
+  u16_t wnd = TCP_MSS / 4;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->mss = TCP_MSS;
+  pcb->cwnd = TCP_MSS;
+  pcb->snd_wnd = 0;
+  pcb->snd_wnd_max = 0;
+  err = tcp_write(pcb, tx_data, len, TCP_WRITE_FLAG_COPY);
+  EXPECT_RET(err == ERR_OK);
+  err = tcp_shutdown(pcb, 0, 1);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->unsent != NULL);
+  EXPECT_RET((TCPH_FLAGS(pcb->unsent->tcphdr) & TCP_FIN) != 0);
+
+  /* a window smaller than the queued segment: persist splits it */
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 0, TCP_ACK, wnd);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  for (i = 0; (i < 64) && (pcb->unacked == NULL); i++) {
+    test_tcp_tmr();
+  }
+  EXPECT_RET(pcb->unacked != NULL);
+  EXPECT_RET(pcb->unsent != NULL);
+  EXPECT(pcb->unacked->len + pcb->unsent->len == len);
+  EXPECT((TCPH_FLAGS(pcb->unacked->tcphdr) & TCP_FIN) == 0);
+  EXPECT((TCPH_FLAGS(pcb->unsent->tcphdr) & TCP_FIN) != 0);
+
+  tcp_abort(pcb);
+}
+END_TEST
+
 /** Create the suite including all tests for this module */
 Suite *
 tcp_suite(void)
@@ -1807,7 +2172,19 @@ tcp_suite(void)
     TESTFUNC(test_tcp_zwp_timeout),
     TESTFUNC(test_tcp_zwp_timeout_link_down),
     TESTFUNC(test_tcp_persist_split),
-    TESTFUNC(test_tcp_syn_rcvd_ack_seq_window)
+    TESTFUNC(test_tcp_syn_rcvd_ack_seq_window),
+    TESTFUNC(test_tcp_mss_option_only_in_syn),
+    TESTFUNC(test_tcp_write_after_small_window),
+#if TCP_OVERSIZE
+    TESTFUNC(test_tcp_write_after_small_window_oversize),
+    TESTFUNC(test_tcp_write_nocopy_after_small_window_oversize),
+#endif
+#if LWIP_TCP_TIMESTAMPS
+    TESTFUNC(test_tcp_write_small_mss_timestamps),
+#endif
+    TESTFUNC(test_tcp_persist_split_after_synack_mss),
+    TESTFUNC(test_tcp_persist_zero_mss),
+    TESTFUNC(test_tcp_persist_split_fin)
   };
   return create_suite("TCP", tests, sizeof(tests)/sizeof(testfunc), tcp_setup, tcp_teardown);
 }
