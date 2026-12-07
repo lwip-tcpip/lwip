@@ -1781,6 +1781,48 @@ START_TEST(test_tcp_syn_rcvd_ack_seq_window)
 }
 END_TEST
 
+/** Test that a peer cannot lower the segment size under data that is already
+ * queued: the MSS option is only read from a SYN (RFC 9293, 3.2). */
+START_TEST(test_tcp_mss_option_only_in_syn)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct pbuf* p;
+  err_t err;
+  /* MSS 1, in an option list of a multiple of 4 bytes */
+  u8_t opts[4] = { 0x02, 0x04, 0x00, 0x01 };
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->mss = TCP_MSS;
+  /* the peer's window is closed, so what we write stays on the unsent queue */
+  pcb->snd_wnd = 0;
+  pcb->snd_wnd_max = 0;
+  err = tcp_write(pcb, tx_data, TCP_MSS, TCP_WRITE_FLAG_COPY);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->unsent != NULL);
+
+  /* an established segment carrying an MSS option leaves the size alone */
+  p = tcp_create_rx_segment_opt(pcb, NULL, 0, 0, 0, TCP_ACK, 0, opts, sizeof(opts));
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT(pcb->mss == TCP_MSS);
+
+  /* and the next write still works over the queued segment */
+  err = tcp_write(pcb, tx_data, 1, TCP_WRITE_FLAG_COPY);
+  EXPECT(err == ERR_OK);
+
+  tcp_abort(pcb);
+}
+END_TEST
+
 /** Create the suite including all tests for this module */
 Suite *
 tcp_suite(void)
@@ -1807,7 +1849,8 @@ tcp_suite(void)
     TESTFUNC(test_tcp_zwp_timeout),
     TESTFUNC(test_tcp_zwp_timeout_link_down),
     TESTFUNC(test_tcp_persist_split),
-    TESTFUNC(test_tcp_syn_rcvd_ack_seq_window)
+    TESTFUNC(test_tcp_syn_rcvd_ack_seq_window),
+    TESTFUNC(test_tcp_mss_option_only_in_syn)
   };
   return create_suite("TCP", tests, sizeof(tests)/sizeof(testfunc), tcp_setup, tcp_teardown);
 }
