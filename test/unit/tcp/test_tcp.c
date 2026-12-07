@@ -2097,6 +2097,55 @@ START_TEST(test_tcp_persist_zero_mss)
 }
 END_TEST
 
+/** The persist timer splits a queued segment that carries FIN: every byte
+ * stays queued, and only the last piece carries FIN. */
+START_TEST(test_tcp_persist_split_fin)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct pbuf* p;
+  err_t err;
+  size_t i;
+  u16_t len = TCP_MSS / 2;
+  u16_t wnd = TCP_MSS / 4;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->mss = TCP_MSS;
+  pcb->cwnd = TCP_MSS;
+  pcb->snd_wnd = 0;
+  pcb->snd_wnd_max = 0;
+  err = tcp_write(pcb, tx_data, len, TCP_WRITE_FLAG_COPY);
+  EXPECT_RET(err == ERR_OK);
+  err = tcp_shutdown(pcb, 0, 1);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->unsent != NULL);
+  EXPECT_RET((TCPH_FLAGS(pcb->unsent->tcphdr) & TCP_FIN) != 0);
+
+  /* a window smaller than the queued segment: persist splits it */
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 0, TCP_ACK, wnd);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  for (i = 0; (i < 64) && (pcb->unacked == NULL); i++) {
+    test_tcp_tmr();
+  }
+  EXPECT_RET(pcb->unacked != NULL);
+  EXPECT_RET(pcb->unsent != NULL);
+  EXPECT(pcb->unacked->len + pcb->unsent->len == len);
+  EXPECT((TCPH_FLAGS(pcb->unacked->tcphdr) & TCP_FIN) == 0);
+  EXPECT((TCPH_FLAGS(pcb->unsent->tcphdr) & TCP_FIN) != 0);
+
+  tcp_abort(pcb);
+}
+END_TEST
+
 /** Create the suite including all tests for this module */
 Suite *
 tcp_suite(void)
@@ -2134,7 +2183,8 @@ tcp_suite(void)
     TESTFUNC(test_tcp_write_small_mss_timestamps),
 #endif
     TESTFUNC(test_tcp_persist_split_after_synack_mss),
-    TESTFUNC(test_tcp_persist_zero_mss)
+    TESTFUNC(test_tcp_persist_zero_mss),
+    TESTFUNC(test_tcp_persist_split_fin)
   };
   return create_suite("TCP", tests, sizeof(tests)/sizeof(testfunc), tcp_setup, tcp_teardown);
 }
