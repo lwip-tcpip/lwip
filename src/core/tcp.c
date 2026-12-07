@@ -1255,7 +1255,10 @@ tcp_slowtmr_start:
               }
               /* snd_wnd not fully closed, split unsent head and fill window */
             } else {
-              if (tcp_split_unsent_seg(pcb, (u16_t)pcb->snd_wnd) == ERR_OK) {
+              /* data written before the handshake was sized before the peer's
+                 MSS was known: split off no more than one MSS of it */
+              u16_t split = (u16_t)LWIP_MIN(pcb->snd_wnd, pcb->mss);
+              if ((split > 0) && (tcp_split_unsent_seg(pcb, split) == ERR_OK)) {
                 if (tcp_output(pcb) == ERR_OK) {
                   /* sending will cancel persist timer, else retry with current slot */
                   next_slot = 0;
