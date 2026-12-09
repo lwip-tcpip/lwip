@@ -141,8 +141,8 @@ typedef struct _httpc_state
   altcp_recv_fn recv_fn;
   const httpc_connection_t *conn_settings;
   void* callback_arg;
-  u32_t rx_content_len;
-  u32_t hdr_content_len;
+  httpc_content_len_t rx_content_len;
+  httpc_content_len_t hdr_content_len;
   httpc_parse_state_t parse_state;
 #if HTTPC_DEBUG_REQUEST
   char* server_name;
@@ -280,7 +280,7 @@ http_find_header(struct pbuf *p, const char *name, u16_t end)
 
 /** Wait for all headers to be received, return its length and content-length (if available) */
 static err_t
-http_wait_headers(struct pbuf *p, u32_t *content_length, u16_t *total_header_len)
+http_wait_headers(struct pbuf *p, httpc_content_len_t *content_length, u16_t *total_header_len)
 {
   u16_t end1 = pbuf_memfind(p, "\r\n\r\n", 4, 0);
   if (end1 < (0xFFFF - 2)) {
@@ -294,15 +294,27 @@ http_wait_headers(struct pbuf *p, u32_t *content_length, u16_t *total_header_len
     if (content_len_hdr != 0xFFFF) {
       u16_t content_len_line_end = pbuf_memfind(p, "\r\n", 2, content_len_hdr);
       if (content_len_line_end != 0xFFFF) {
-        char content_len_num[16];
+        /* room for the 20 digits of a 64-bit number */
+        char content_len_num[21];
         u16_t content_len_num_len = (u16_t)(content_len_line_end - content_len_hdr);
         if (content_len_num_len < sizeof(content_len_num)) {
           if (pbuf_copy_partial(p, content_len_num, content_len_num_len, content_len_hdr) == content_len_num_len) {
-            int len;
-            content_len_num[content_len_num_len] = 0;
-            len = atoi(content_len_num);
-            if ((len >= 0) && ((u32_t)len < HTTPC_CONTENT_LEN_INVALID)) {
-              *content_length = (u32_t)len;
+            httpc_content_len_t len = 0;
+            u16_t i;
+            for (i = 0; (i < content_len_num_len) && lwip_isdigit(content_len_num[i]); i++) {
+              u8_t digit = (u8_t)(content_len_num[i] - '0');
+              /* constant operands only: no 64-bit division at run time */
+              if ((len > HTTPC_CONTENT_LEN_INVALID / 10) ||
+                  ((len == HTTPC_CONTENT_LEN_INVALID / 10) &&
+                   (digit > HTTPC_CONTENT_LEN_INVALID % 10))) {
+                /* the number does not fit: no usable length */
+                i = 0;
+                break;
+              }
+              len = len * 10 + digit;
+            }
+            if (i > 0) {
+              *content_length = len;
             }
           }
         }
@@ -754,14 +766,14 @@ typedef struct _httpc_filestate
   httpc_connection_t settings;
   const httpc_connection_t *client_settings;
   void *callback_arg;
-  u32_t content_len;
-  u32_t written;
+  httpc_content_len_t content_len;
+  httpc_content_len_t written;
 } httpc_filestate_t;
 
-static void httpc_fs_result(void *arg, httpc_result_t httpc_result, u32_t rx_content_len,
-  u32_t srv_res, err_t err);
+static void httpc_fs_result(void *arg, httpc_result_t httpc_result,
+  httpc_content_len_t rx_content_len, u32_t srv_res, err_t err);
 static err_t httpc_fs_headers(httpc_state_t *connection, void *arg, struct pbuf *hdr,
-  u16_t hdr_len, u32_t content_len);
+  u16_t hdr_len, httpc_content_len_t content_len);
 
 /** Initialize http client state for download to file system */
 static err_t
@@ -822,7 +834,7 @@ httpc_fs_free(httpc_filestate_t *filestate)
 
 /** Connection closed (success or error) */
 static void
-httpc_fs_result(void *arg, httpc_result_t httpc_result, u32_t rx_content_len,
+httpc_fs_result(void *arg, httpc_result_t httpc_result, httpc_content_len_t rx_content_len,
                 u32_t srv_res, err_t err)
 {
   httpc_filestate_t *filestate = (httpc_filestate_t *)arg;
@@ -838,7 +850,7 @@ httpc_fs_result(void *arg, httpc_result_t httpc_result, u32_t rx_content_len,
 /** Headers received */
 static err_t
 httpc_fs_headers(httpc_state_t *connection, void *arg, struct pbuf *hdr, u16_t hdr_len,
-                 u32_t content_len)
+                 httpc_content_len_t content_len)
 {
   httpc_filestate_t *filestate = (httpc_filestate_t *)arg;
   filestate->content_len = content_len;
