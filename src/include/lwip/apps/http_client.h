@@ -69,10 +69,21 @@ extern "C" {
 
 /**
  * @ingroup httpc
+ * Type of a content length and of a count of received bytes: 64 bits wide
+ * where the compiler has such a type
+ */
+#if LWIP_HAVE_INT64
+typedef u64_t httpc_content_len_t;
+#else
+typedef u32_t httpc_content_len_t;
+#endif
+
+/**
+ * @ingroup httpc
  * Content length that the headers callback gets when the client read none
  * from the reply
  */
-#define HTTPC_CONTENT_LEN_INVALID 0xFFFFFFFF
+#define HTTPC_CONTENT_LEN_INVALID ((httpc_content_len_t)-1)
 
 /**
  * @ingroup httpc
@@ -114,7 +125,7 @@ typedef struct _httpc_state httpc_state_t;
  * @param err an error returned by internal lwip functions, can help to specify
  *            the source of the error but must not necessarily be != ERR_OK
  */
-typedef void (*httpc_result_fn)(void *arg, httpc_result_t httpc_result, u32_t rx_content_len, u32_t srv_res, err_t err);
+typedef void (*httpc_result_fn)(void *arg, httpc_result_t httpc_result, httpc_content_len_t rx_content_len, u32_t srv_res, err_t err);
 
 /**
  * @ingroup httpc
@@ -128,7 +139,7 @@ typedef void (*httpc_result_fn)(void *arg, httpc_result_t httpc_result, u32_t rx
  *                    (HTTPC_CONTENT_LEN_INVALID if not received)
  * @return if != ERR_OK is returned, the connection is aborted
  */
-typedef err_t (*httpc_headers_done_fn)(httpc_state_t *connection, void *arg, struct pbuf *hdr, u16_t hdr_len, u32_t content_len);
+typedef err_t (*httpc_headers_done_fn)(httpc_state_t *connection, void *arg, struct pbuf *hdr, u16_t hdr_len, httpc_content_len_t content_len);
 
 typedef struct _httpc_connection {
   ip_addr_t proxy_addr;
