@@ -250,6 +250,44 @@ START_TEST(test_tcp_connect_active_open)
 }
 END_TEST
 
+/** A failed timer retry must leave the ACK pending until output succeeds. */
+START_TEST(test_tcp_ack_retry)
+{
+  struct tcp_pcb *pcb;
+  err_t err;
+  LWIP_UNUSED_ARG(_i);
+
+  pcb = tcp_new();
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+
+  /* Keep the link down for both the initial ACK and the first retry. */
+  netif_set_link_down(&test_netif);
+  tcp_ack_now(pcb);
+  err = tcp_output(pcb);
+  EXPECT(err == ERR_RTE);
+  EXPECT(pcb->flags & TF_ACK_DELAY);
+  tcp_fasttmr();
+  EXPECT(test_txcounters.num_tx_calls == 0);
+
+  /* The next timer tick should send the ACK without any more input. */
+  netif_set_link_up(&test_netif);
+  test_txcounters.copy_tx_packets = 1;
+  tcp_fasttmr();
+  test_txcounters.copy_tx_packets = 0;
+  EXPECT(test_txcounters.num_tx_calls == 1);
+  EXPECT(test_txcounters.num_tx_bytes == IP_HLEN + TCP_HLEN);
+  EXPECT(get_tcp_flags_from_packet(test_txcounters.tx_packets, IP_HLEN) == TCP_ACK);
+  pbuf_free(test_txcounters.tx_packets);
+  test_txcounters.tx_packets = NULL;
+  EXPECT((pcb->flags & (TF_ACK_DELAY | TF_ACK_NOW)) == 0);
+
+  tcp_fasttmr();
+  EXPECT(test_txcounters.num_tx_calls == 1);
+  tcp_abort(pcb);
+}
+END_TEST
+
 START_TEST(test_tcp_active_close)
 {
   struct tcp_pcb *pcb, *pcbl;
@@ -650,6 +688,7 @@ tcp_state_suite(void)
     TESTFUNC(test_tcp_new_max_num),
     TESTFUNC(test_tcp_new_max_num_remove_TIME_WAIT),
     TESTFUNC(test_tcp_connect_active_open),
+    TESTFUNC(test_tcp_ack_retry),
     TESTFUNC(test_tcp_active_close),
     TESTFUNC(test_tcp_imultaneous_close),
     TESTFUNC(test_tcp_gen_rst_in_CLOSED),
