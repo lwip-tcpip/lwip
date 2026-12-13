@@ -1111,6 +1111,70 @@ START_TEST(test_tcp_recv_ooseq_straddle_rxwin)
 }
 END_TEST
 
+/** An out-of-sequence segment that ends at the receive-window edge must not
+ * take over a queued FIN it covers: the FIN would then be one sequence number
+ * past the window. */
+START_TEST(test_tcp_recv_ooseq_fin_takeover_at_rxwin_edge)
+{
+#if !TCP_OOSEQ_MAX_BYTES && !TCP_OOSEQ_MAX_PBUFS
+  struct test_tcp_counters counters;
+  struct tcp_pcb* pcb;
+  struct pbuf *p_fin, *p_edge, *pinseq;
+  struct netif netif;
+  u32_t initial_rcv_nxt;
+  int i;
+
+  for (i = 0; i < (int)sizeof(data_full_wnd); i++) {
+    data_full_wnd[i] = (char)i;
+  }
+
+  test_tcp_init_netif(&netif, NULL, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+  counters.expected_data_len = TCP_WND - 1;
+  counters.expected_data = data_full_wnd;
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->rcv_wnd = TCP_WND;
+  initial_rcv_nxt = pcb->rcv_nxt;
+
+  /* Queue a FIN at the last sequence number currently inside the window. */
+  p_fin = tcp_create_rx_segment(pcb, NULL, 0, TCP_WND - 1, 0, TCP_ACK | TCP_FIN);
+  EXPECT_RET(p_fin != NULL);
+  test_tcp_input(p_fin, &netif);
+  EXPECT_OOSEQ(tcp_oos_count(pcb) == 1);
+  EXPECT_OOSEQ(tcp_oos_seg_seqno(pcb, 0) == initial_rcv_nxt + TCP_WND - 1);
+  EXPECT_OOSEQ(tcp_oos_seg_tcplen(pcb, 0) == 1);
+
+  /* This out-of-sequence segment starts 200 bytes before the window edge and
+   * ends 300 bytes past it. Trimmed to the window, it covers the queued FIN,
+   * which must still be dequeued within the window. */
+  p_edge = tcp_create_rx_segment(pcb, &data_full_wnd[TCP_WND - 200], 500, TCP_WND - 200, 0, TCP_ACK);
+  EXPECT_RET(p_edge != NULL);
+  test_tcp_input(p_edge, &netif);
+
+  /* In-sequence data up to the queued segment: everything on ooseq is now
+   * in sequence and must fit into the remaining window. */
+  pinseq = tcp_create_rx_segment(pcb, data_full_wnd, TCP_WND - 200, 0, 0, TCP_ACK);
+  EXPECT_RET(pinseq != NULL);
+  test_tcp_input(pinseq, &netif);
+  EXPECT(pcb->ooseq == NULL);
+  EXPECT(pcb->rcv_nxt == initial_rcv_nxt + TCP_WND);
+  EXPECT(pcb->rcv_wnd == 1);
+  EXPECT(counters.recv_calls == 1);
+  EXPECT(counters.recved_bytes == TCP_WND - 1);
+  EXPECT(counters.close_calls == 1);
+  EXPECT(counters.err_calls == 0);
+
+  EXPECT(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 1);
+  tcp_abort(pcb);
+  EXPECT(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+#endif /* !TCP_OOSEQ_MAX_BYTES && !TCP_OOSEQ_MAX_PBUFS */
+  LWIP_UNUSED_ARG(_i);
+}
+END_TEST
+
 /** Create the suite including all tests for this module */
 Suite *
 tcp_oos_suite(void)
@@ -1122,6 +1186,7 @@ tcp_oos_suite(void)
     TESTFUNC(test_tcp_recv_ooseq_overrun_rxwin_edge),
     TESTFUNC(test_tcp_recv_ooseq_fin_at_rxwin_edge),
     TESTFUNC(test_tcp_recv_ooseq_straddle_rxwin),
+    TESTFUNC(test_tcp_recv_ooseq_fin_takeover_at_rxwin_edge),
     TESTFUNC(test_tcp_recv_ooseq_max_bytes),
     TESTFUNC(test_tcp_recv_ooseq_max_pbufs),
     TESTFUNC(test_tcp_recv_ooseq_double_FIN_0),
