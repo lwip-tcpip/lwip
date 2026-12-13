@@ -391,9 +391,11 @@ test_netif_init(void)
 #if USE_DHCP
   err = dhcp_start(netif_default);
   LWIP_ASSERT("dhcp_start failed", err == ERR_OK);
+  LWIP_UNUSED_ARG(err);
 #elif USE_AUTOIP
   err = autoip_start(netif_default);
   LWIP_ASSERT("autoip_start failed", err == ERR_OK);
+  LWIP_UNUSED_ARG(err);
 #endif /* USE_DHCP */
 #else /* USE_ETHERNET_TCPIP */
   /* Use ethernet for PPPoE only */

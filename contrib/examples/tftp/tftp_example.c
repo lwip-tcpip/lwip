@@ -151,6 +151,7 @@ tftp_example_init_client(void)
 
   err = tftp_get(f, &srv, TFTP_PORT, LWIP_TFTP_EXAMPLE_CLIENT_FILENAME, TFTP_MODE_OCTET);
   LWIP_ASSERT("tftp_get failed", err == ERR_OK);
+  LWIP_UNUSED_ARG(err);
 }
 
 #endif /* LWIP_UDP */
