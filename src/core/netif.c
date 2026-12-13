@@ -420,6 +420,7 @@ netif_add(struct netif *netif,
         }
       }
     } while (netif2 != NULL);
+    LWIP_UNUSED_ARG(num_netifs); /* for LWIP_NOASSERT */
   }
   if (netif->num == 254) {
     netif_num = 0;

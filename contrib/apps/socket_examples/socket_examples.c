@@ -31,7 +31,9 @@
 #define SOCKET_EXAMPLES_RUN_PARALLEL 0
 #endif
 
+#ifndef LWIP_NOASSERT
 static const u8_t cmpbuf[8] = {0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab};
+#endif
 
 /* a helper struct to ensure memory before/after fd_set is not touched */
 typedef struct _xx
@@ -668,6 +670,7 @@ void socket_examples_init(void)
   addr_ok = ip4addr_aton(SOCK_TARGET_HOST4, ip_2_ip4(&dstaddr));
 #endif /* LWIP_IPV6 */
   LWIP_ASSERT("invalid address", addr_ok);
+  LWIP_UNUSED_ARG(addr_ok); /* for LWIP_NOASSERT */
 #if SOCKET_EXAMPLES_RUN_PARALLEL
   sys_thread_new("sockex_nonblocking_connect", sockex_nonblocking_connect, &dstaddr, 0, 0);
   sys_thread_new("sockex_testrecv", sockex_testrecv, &dstaddr, 0, 0);

@@ -110,6 +110,7 @@ sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
         int expectSomething = the_waiting_fn(sem, NULL);
         LWIP_ASSERT("*sem > 0", *sem > 0);
         LWIP_ASSERT("expecting a semaphore count but it's 0", !expectSomething || (*sem > 1));
+        LWIP_UNUSED_ARG(expectSomething); /* for LWIP_NOASSERT */
         ret++;
         if (ret == SYS_ARCH_TIMEOUT) {
           ret--;
@@ -121,6 +122,7 @@ sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
       if (the_waiting_fn) {
         int expectSomething = the_waiting_fn(sem, NULL);
         LWIP_ASSERT("expecting a semaphore count but it's 0", !expectSomething || (*sem > 1));
+        LWIP_UNUSED_ARG(expectSomething); /* for LWIP_NOASSERT */
       }
       LWIP_ASSERT("*sem > 0", *sem > 0);
       if (*sem == 1) {
@@ -311,6 +313,7 @@ sys_arch_mbox_fetch(sys_mbox_t *q, void **msg, u32_t timeout)
         int expectSomething = the_waiting_fn(NULL, q);
         LWIP_ASSERT("q->used >= 0", q->used >= 0);
         LWIP_ASSERT("expecting item available but it's 0", !expectSomething || (q->used > 0));
+        LWIP_UNUSED_ARG(expectSomething); /* for LWIP_NOASSERT */
         ret++;
         if (ret == SYS_ARCH_TIMEOUT) {
           ret--;
@@ -322,6 +325,7 @@ sys_arch_mbox_fetch(sys_mbox_t *q, void **msg, u32_t timeout)
       if (the_waiting_fn) {
         int expectSomething = the_waiting_fn(NULL, q);
         LWIP_ASSERT("expecting item available count but it's 0", !expectSomething || (q->used > 0));
+        LWIP_UNUSED_ARG(expectSomething); /* for LWIP_NOASSERT */
       }
       LWIP_ASSERT("q->used >= 0", q->used >= 0);
       if (q->used == 0) {
@@ -336,6 +340,7 @@ sys_arch_mbox_fetch(sys_mbox_t *q, void **msg, u32_t timeout)
   LWIP_ASSERT("q->used > 0", q->used > 0);
   ret2 = sys_arch_mbox_tryfetch(q, msg);
   LWIP_ASSERT("got no message", ret2 == 0);
+  LWIP_UNUSED_ARG(ret2); /* for LWIP_NOASSERT */
   return ret;
 }
 
