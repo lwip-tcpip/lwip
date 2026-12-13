@@ -45,7 +45,7 @@ CFLAGS+=-g -DLWIP_DEBUG -Wall -pedantic -Werror \
 ifeq (,$(findstring clang,$(CC)))
 CFLAGS+= -Wlogical-op -Wc90-c99-compat -Wtrampolines
 # if GCC is newer than 4.8/4.9 you may use:
-#CFLAGS:=$(CFLAGS) -fsanitize=address -fstack-protector -fstack-check -fsanitize=undefined -fno-sanitize=alignment
+#CFLAGS:=$(CFLAGS) -fsanitize=address -fstack-protector -fsanitize=undefined -fno-sanitize=alignment
 else
 # we cannot sanitize alignment on x86-64 targets because clang wants 64 bit alignment
 CFLAGS+= -fsanitize=address -fsanitize=undefined -fno-sanitize=alignment -Wdocumentation -Wno-documentation-deprecated-sync
