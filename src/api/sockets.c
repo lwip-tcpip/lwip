@@ -3482,8 +3482,9 @@ lwip_setsockopt_impl(int s, int level, int optname, const void *optval, socklen_
               done_socket(sock);
               return EINVAL;
             }
-            if (lingersec > 0xFFFF) {
-              lingersec = 0xFFFF;
+            if (lingersec > 0x7FFF) {
+              /* conn->linger is an s16_t and negative values disable lingering */
+              lingersec = 0x7FFF;
             }
             sock->conn->linger = (s16_t)lingersec;
           } else {

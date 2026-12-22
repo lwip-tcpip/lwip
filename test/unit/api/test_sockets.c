@@ -685,6 +685,81 @@ START_TEST(test_sockets_select)
 }
 END_TEST
 
+START_TEST(test_sockets_so_linger)
+{
+#if LWIP_SO_LINGER
+  static const struct {
+    int set;
+    int expected;
+  } values[] = {
+    { 0, 0 },
+    { 1, 1 },
+    { 0x7FFF, 0x7FFF },
+    /* longer times are limited to the longest supported time */
+    { 0x8000, 0x7FFF },
+    { 0xFFFF, 0x7FFF },
+    { 0x10000, 0x7FFF },
+    { 0x7FFFFFFF, 0x7FFF }
+  };
+  struct linger linger;
+  socklen_t optlen;
+  size_t i;
+  int s;
+  int ret;
+  int err;
+
+  s = test_sockets_alloc_socket_nonblocking(AF_INET, SOCK_STREAM);
+  fail_unless(s >= 0);
+
+  /* lingering is off by default */
+  optlen = sizeof(linger);
+  ret = lwip_getsockopt(s, SOL_SOCKET, SO_LINGER, &linger, &optlen);
+  fail_unless(ret == 0);
+  fail_unless(linger.l_onoff == 0);
+
+  for (i = 0; i < LWIP_ARRAYSIZE(values); i++) {
+    linger.l_onoff = 1;
+    linger.l_linger = values[i].set;
+    ret = lwip_setsockopt(s, SOL_SOCKET, SO_LINGER, &linger, sizeof(linger));
+    fail_unless(ret == 0);
+
+    memset(&linger, 0, sizeof(linger));
+    optlen = sizeof(linger);
+    ret = lwip_getsockopt(s, SOL_SOCKET, SO_LINGER, &linger, &optlen);
+    fail_unless(ret == 0);
+    fail_unless(linger.l_onoff == 1);
+    fail_unless(linger.l_linger == values[i].expected);
+  }
+
+  /* a negative time is rejected and keeps the current setting */
+  linger.l_onoff = 1;
+  linger.l_linger = -1;
+  ret = lwip_setsockopt(s, SOL_SOCKET, SO_LINGER, &linger, sizeof(linger));
+  err = errno;
+  fail_unless(ret == -1);
+  fail_unless(err == EINVAL);
+  optlen = sizeof(linger);
+  ret = lwip_getsockopt(s, SOL_SOCKET, SO_LINGER, &linger, &optlen);
+  fail_unless(ret == 0);
+  fail_unless(linger.l_onoff == 1);
+  fail_unless(linger.l_linger == 0x7FFF);
+
+  linger.l_onoff = 0;
+  linger.l_linger = 10;
+  ret = lwip_setsockopt(s, SOL_SOCKET, SO_LINGER, &linger, sizeof(linger));
+  fail_unless(ret == 0);
+  optlen = sizeof(linger);
+  ret = lwip_getsockopt(s, SOL_SOCKET, SO_LINGER, &linger, &optlen);
+  fail_unless(ret == 0);
+  fail_unless(linger.l_onoff == 0);
+
+  ret = lwip_close(s);
+  fail_unless(ret == 0);
+#endif /* LWIP_SO_LINGER */
+  LWIP_UNUSED_ARG(_i);
+}
+END_TEST
+
 START_TEST(test_sockets_recv_after_rst)
 {
   int sl, sact;
@@ -837,6 +912,7 @@ sockets_suite(void)
     TESTFUNC(test_sockets_allfunctions_basic),
     TESTFUNC(test_sockets_msgapis),
     TESTFUNC(test_sockets_select),
+    TESTFUNC(test_sockets_so_linger),
     TESTFUNC(test_sockets_recv_after_rst),
   };
   return create_suite("SOCKETS", tests, sizeof(tests)/sizeof(testfunc), sockets_setup, sockets_teardown);

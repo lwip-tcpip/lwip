@@ -49,6 +49,7 @@
 #define LWIP_NETCONN_FULLDUPLEX         LWIP_SOCKET
 #define LWIP_NETCONN_SEM_PER_THREAD     1
 #define LWIP_NETBUF_RECVINFO            1
+#define LWIP_SO_LINGER                  1
 #define LWIP_HAVE_LOOPIF                1
 #define TCPIP_THREAD_TEST
 

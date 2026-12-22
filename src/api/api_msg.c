@@ -983,7 +983,7 @@ lwip_netconn_do_close_internal(struct netconn *conn  WRITE_DELAYED_PARAM)
     err = ERR_OK;
     /* linger enabled/required at all? (i.e. is there untransmitted data left?) */
     if ((conn->linger >= 0) && (conn->pcb.tcp->unsent || conn->pcb.tcp->unacked)) {
-      if ((conn->linger == 0)) {
+      if (conn->linger == 0) {
         /* data left but linger prevents waiting */
         tcp_abort(tpcb);
         tpcb = NULL;
@@ -993,7 +993,7 @@ lwip_netconn_do_close_internal(struct netconn *conn  WRITE_DELAYED_PARAM)
           /* data left on a nonblocking netconn -> cannot linger */
           err = ERR_WOULDBLOCK;
         } else if ((s32_t)(sys_now() - conn->current_msg->msg.sd.time_started) >=
-                   (conn->linger * 1000)) {
+                   ((s32_t)conn->linger * 1000)) {
           /* data left but linger timeout has expired (this happens on further
              calls to this function through poll_tcp */
           tcp_abort(tpcb);
@@ -1038,7 +1038,7 @@ lwip_netconn_do_close_internal(struct netconn *conn  WRITE_DELAYED_PARAM)
 #if LWIP_SO_LINGER
       if (conn->linger >= 0) {
         /* use linger timeout (seconds) */
-        close_timeout = conn->linger * 1000U;
+        close_timeout = (u32_t)conn->linger * 1000U;
       }
 #endif
       if ((s32_t)(sys_now() - conn->current_msg->msg.sd.time_started) >= close_timeout) {
