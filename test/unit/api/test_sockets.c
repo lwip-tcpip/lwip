@@ -649,6 +649,71 @@ START_TEST(test_sockets_msgapis)
 }
 END_TEST
 
+#if LWIP_TCP_KEEPALIVE
+static void
+test_sockets_keepalive_opt(int s, int optname, int set, int expected)
+{
+  int val = set;
+  socklen_t optlen = sizeof(val);
+  int ret = lwip_setsockopt(s, IPPROTO_TCP, optname, &val, sizeof(val));
+  int err = errno;
+  if (set < 0) {
+    fail_unless(ret == -1);
+    fail_unless(err == EINVAL);
+  } else {
+    fail_unless(ret == 0);
+  }
+  ret = lwip_getsockopt(s, IPPROTO_TCP, optname, &val, &optlen);
+  fail_unless(ret == 0);
+  fail_unless(val == expected);
+}
+#endif /* LWIP_TCP_KEEPALIVE */
+
+START_TEST(test_sockets_tcp_keepalive_opts)
+{
+#if LWIP_TCP_KEEPALIVE
+  const int max_sec = 4294967; /* 0xFFFFFFFF milliseconds */
+  int s = test_sockets_alloc_socket_nonblocking(AF_INET, SOCK_STREAM);
+  int ret;
+  int val;
+  socklen_t optlen;
+  fail_unless(s >= 0);
+
+  test_sockets_keepalive_opt(s, TCP_KEEPIDLE, 0, 0);
+  test_sockets_keepalive_opt(s, TCP_KEEPIDLE, 7200, 7200);
+  test_sockets_keepalive_opt(s, TCP_KEEPIDLE, max_sec, max_sec);
+  test_sockets_keepalive_opt(s, TCP_KEEPIDLE, max_sec + 1, max_sec);
+  test_sockets_keepalive_opt(s, TCP_KEEPIDLE, 0x7FFFFFFF, max_sec);
+  /* TCP_KEEPALIVE returns the same time in milliseconds, limited to an int */
+  optlen = sizeof(val);
+  ret = lwip_getsockopt(s, IPPROTO_TCP, TCP_KEEPALIVE, &val, &optlen);
+  fail_unless(ret == 0);
+  fail_unless(val == 0x7FFFFFFF);
+  test_sockets_keepalive_opt(s, TCP_KEEPIDLE, 60, 60);
+  test_sockets_keepalive_opt(s, TCP_KEEPIDLE, -1, 60);
+
+  test_sockets_keepalive_opt(s, TCP_KEEPINTVL, 75, 75);
+  test_sockets_keepalive_opt(s, TCP_KEEPINTVL, max_sec + 1, max_sec);
+  test_sockets_keepalive_opt(s, TCP_KEEPINTVL, 0x7FFFFFFF, max_sec);
+  test_sockets_keepalive_opt(s, TCP_KEEPINTVL, 5, 5);
+  test_sockets_keepalive_opt(s, TCP_KEEPINTVL, -1, 5);
+
+  test_sockets_keepalive_opt(s, TCP_KEEPCNT, 9, 9);
+  test_sockets_keepalive_opt(s, TCP_KEEPCNT, 0x7FFFFFFF, 0x7FFFFFFF);
+  test_sockets_keepalive_opt(s, TCP_KEEPCNT, 3, 3);
+  test_sockets_keepalive_opt(s, TCP_KEEPCNT, -1, 3);
+
+  test_sockets_keepalive_opt(s, TCP_KEEPALIVE, 0x7FFFFFFF, 0x7FFFFFFF);
+  test_sockets_keepalive_opt(s, TCP_KEEPALIVE, 1500, 1500);
+  test_sockets_keepalive_opt(s, TCP_KEEPALIVE, -1, 1500);
+
+  ret = lwip_close(s);
+  fail_unless(ret == 0);
+#endif /* LWIP_TCP_KEEPALIVE */
+  LWIP_UNUSED_ARG(_i);
+}
+END_TEST
+
 START_TEST(test_sockets_select)
 {
 #if LWIP_SOCKET_SELECT
@@ -836,6 +901,7 @@ sockets_suite(void)
     TESTFUNC(test_sockets_basics),
     TESTFUNC(test_sockets_allfunctions_basic),
     TESTFUNC(test_sockets_msgapis),
+    TESTFUNC(test_sockets_tcp_keepalive_opts),
     TESTFUNC(test_sockets_select),
     TESTFUNC(test_sockets_recv_after_rst),
   };

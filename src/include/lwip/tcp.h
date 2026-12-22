@@ -370,6 +370,8 @@ struct tcp_pcb {
 #if LWIP_TCP_KEEPALIVE
   u32_t keep_intvl;
   u32_t keep_cnt;
+  /* KEEPALIVE counter */
+  u32_t keep_cnt_sent;
 #endif /* LWIP_TCP_KEEPALIVE */
 
   /* Persist timer counter */
@@ -379,8 +381,10 @@ struct tcp_pcb {
   /* Number of persist probes */
   u8_t persist_probe;
 
+#if !LWIP_TCP_KEEPALIVE
   /* KEEPALIVE counter */
   u8_t keep_cnt_sent;
+#endif /* !LWIP_TCP_KEEPALIVE */
 
 #if LWIP_WND_SCALE
   u8_t snd_scale;

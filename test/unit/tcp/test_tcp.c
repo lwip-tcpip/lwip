@@ -1781,6 +1781,125 @@ START_TEST(test_tcp_syn_rcvd_ack_seq_window)
 }
 END_TEST
 
+#if LWIP_TCP_KEEPALIVE
+/* Check when the first probe is sent and when the connection is aborted if the
+ * remote host does not answer. The times are in ticks of TCP_SLOW_INTERVAL. */
+static void
+test_tcp_keepalive_times(u32_t idle, u32_t intvl, u32_t cnt, u32_t probe_ticks, u32_t abort_ticks)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb *pcb;
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  ip_set_option(pcb, SOF_KEEPALIVE);
+  pcb->keep_idle = idle;
+  pcb->keep_intvl = intvl;
+  pcb->keep_cnt = cnt;
+
+  /* tcp_slowtmr() increments tcp_ticks before it checks the idle time */
+  pcb->tmr = tcp_ticks + 1 - probe_ticks;
+  tcp_slowtmr();
+  EXPECT(txcounters.num_tx_calls == 0);
+  EXPECT(counters.err_calls == 0);
+  tcp_slowtmr();
+  EXPECT(txcounters.num_tx_calls == 1);
+  EXPECT_RET(counters.err_calls == 0);
+
+  /* pretend that all probes have been sent */
+  pcb->keep_cnt_sent = cnt;
+  pcb->tmr = tcp_ticks + 1 - abort_ticks;
+  tcp_slowtmr();
+  EXPECT_RET(counters.err_calls == 0);
+  if (abort_ticks != 0xFFFFFFFFUL) {
+    tcp_slowtmr();
+    EXPECT_RET(counters.err_calls == 1);
+    EXPECT(counters.last_err == ERR_ABRT);
+  } else {
+    tcp_abort(pcb);
+  }
+  EXPECT(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+}
+#endif /* LWIP_TCP_KEEPALIVE */
+
+/** Check the keepalive timeout, also if it does not fit in 32 bit milliseconds */
+START_TEST(test_tcp_keepalive_timeout)
+{
+  LWIP_UNUSED_ARG(_i);
+#if LWIP_TCP_KEEPALIVE
+  /* default values */
+  test_tcp_keepalive_times(7200000UL, 75000UL, 9, 14400, 15750);
+  /* values that are not a multiple of TCP_SLOW_INTERVAL */
+  test_tcp_keepalive_times(1700, 750, 3, 3, 7);
+  /* the longest timeout that fits in milliseconds, and one interval more */
+  test_tcp_keepalive_times(5000, 5000, 858992UL, 10, 8589930UL);
+  test_tcp_keepalive_times(5000, 5000, 858993UL, 10, 8589940UL);
+  /* cnt * intvl wraps around to a small number of milliseconds */
+  test_tcp_keepalive_times(5000, 5000, 858993459UL, 10, 0xFFFFFFFFUL);
+  /* idle + cnt * intvl wraps around */
+  test_tcp_keepalive_times(2592000000UL, 2592000000UL, 1, 5184000UL, 10368000UL);
+  /* an interval that is not a multiple of TCP_SLOW_INTERVAL: the longest timeout
+     that fits in milliseconds, and some intervals more */
+  test_tcp_keepalive_times(5000, 501, 8572779UL, 10, 8589934UL);
+  test_tcp_keepalive_times(5000, 501, 8572790UL, 10, 8589945UL);
+  test_tcp_keepalive_times(4294967000UL, 1750, 9, 8589934UL, 8589965UL);
+  /* maximum values */
+  test_tcp_keepalive_times(0xFFFFFFFFUL, 75000UL, 9, 8589934UL, 8589934UL + 9 * 150);
+  test_tcp_keepalive_times(0xFFFFFFFFUL, 0xFFFFFFFFUL, 0xFFFFFFFFUL, 8589934UL, 0xFFFFFFFFUL);
+#endif /* LWIP_TCP_KEEPALIVE */
+}
+END_TEST
+
+/** Check that keepalive probes keep the configured interval if more than 255
+ * probes are sent */
+START_TEST(test_tcp_keepalive_many_probes)
+{
+#if LWIP_TCP_KEEPALIVE
+  const u32_t cnt = 600;
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb *pcb;
+  u32_t i;
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  ip_set_option(pcb, SOF_KEEPALIVE);
+  pcb->keep_idle = 10 * TCP_SLOW_INTERVAL;
+  pcb->keep_intvl = 4 * TCP_SLOW_INTERVAL;
+  pcb->keep_cnt = cnt;
+  pcb->tmr = tcp_ticks;
+
+  for (i = 0; i < 10; i++) {
+    tcp_slowtmr();
+    EXPECT(txcounters.num_tx_calls == 0);
+  }
+  /* one probe is sent in each interval */
+  for (i = 0; i < 4 * cnt; i++) {
+    tcp_slowtmr();
+    EXPECT_RET(counters.err_calls == 0);
+    EXPECT_RET(txcounters.num_tx_calls == i / 4 + 1);
+  }
+  /* no probe is answered: the connection is aborted */
+  tcp_slowtmr();
+  EXPECT(counters.err_calls == 1);
+  EXPECT(counters.last_err == ERR_ABRT);
+  EXPECT(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+#endif /* LWIP_TCP_KEEPALIVE */
+  LWIP_UNUSED_ARG(_i);
+}
+END_TEST
+
 /** Create the suite including all tests for this module */
 Suite *
 tcp_suite(void)
@@ -1807,6 +1926,8 @@ tcp_suite(void)
     TESTFUNC(test_tcp_zwp_timeout),
     TESTFUNC(test_tcp_zwp_timeout_link_down),
     TESTFUNC(test_tcp_persist_split),
+    TESTFUNC(test_tcp_keepalive_timeout),
+    TESTFUNC(test_tcp_keepalive_many_probes),
     TESTFUNC(test_tcp_syn_rcvd_ack_seq_window)
   };
   return create_suite("TCP", tests, sizeof(tests)/sizeof(testfunc), tcp_setup, tcp_teardown);
