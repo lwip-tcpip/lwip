@@ -3179,7 +3179,7 @@ lwip_getsockopt_impl(int s, int level, int optname, void *optval, socklen_t *opt
                                       s, (*(int *)optval) ? "on" : "off") );
           break;
         case TCP_KEEPALIVE:
-          *(int *)optval = (int)sock->conn->pcb.tcp->keep_idle;
+          *(int *)optval = (int)LWIP_MIN(sock->conn->pcb.tcp->keep_idle, (u32_t)INT_MAX);
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_getsockopt(%d, IPPROTO_TCP, TCP_KEEPALIVE) = %d\n",
                                       s, *(int *)optval));
           break;
@@ -3196,7 +3196,7 @@ lwip_getsockopt_impl(int s, int level, int optname, void *optval, socklen_t *opt
                                       s, *(int *)optval));
           break;
         case TCP_KEEPCNT:
-          *(int *)optval = (int)sock->conn->pcb.tcp->keep_cnt;
+          *(int *)optval = (int)LWIP_MIN(sock->conn->pcb.tcp->keep_cnt, (u32_t)INT_MAX);
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_getsockopt(%d, IPPROTO_TCP, TCP_KEEPCNT) = %d\n",
                                       s, *(int *)optval));
           break;
@@ -3385,6 +3385,16 @@ lwip_setsockopt_callback(void *arg)
   sys_sem_signal((sys_sem_t *)(data->completed_sem));
 }
 #endif  /* LWIP_TCPIP_CORE_LOCKING */
+
+#if LWIP_TCP && LWIP_TCP_KEEPALIVE
+/** Convert a non-negative time in seconds to milliseconds. A time that does not
+ * fit in an u32_t is limited to the longest time in whole seconds that does. */
+static u32_t
+lwip_sockopt_sec_to_ms(int sec)
+{
+  return (u32_t)(LWIP_MIN((u32_t)sec, 0xFFFFFFFFUL / 1000U) * 1000U);
+}
+#endif /* LWIP_TCP && LWIP_TCP_KEEPALIVE */
 
 /** lwip_setsockopt_impl: the actual implementation of setsockopt:
  * same argument as lwip_setsockopt, either called directly or through callback
@@ -3657,6 +3667,10 @@ lwip_setsockopt_impl(int s, int level, int optname, const void *optval, socklen_
                                       s, (*(const int *)optval) ? "on" : "off") );
           break;
         case TCP_KEEPALIVE:
+          if (*(const int *)optval < 0) {
+            done_socket(sock);
+            return EINVAL;
+          }
           sock->conn->pcb.tcp->keep_idle = (u32_t)(*(const int *)optval);
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_setsockopt(%d, IPPROTO_TCP, TCP_KEEPALIVE) -> %"U32_F"\n",
                                       s, sock->conn->pcb.tcp->keep_idle));
@@ -3664,16 +3678,28 @@ lwip_setsockopt_impl(int s, int level, int optname, const void *optval, socklen_
 
 #if LWIP_TCP_KEEPALIVE
         case TCP_KEEPIDLE:
-          sock->conn->pcb.tcp->keep_idle = 1000 * (u32_t)(*(const int *)optval);
+          if (*(const int *)optval < 0) {
+            done_socket(sock);
+            return EINVAL;
+          }
+          sock->conn->pcb.tcp->keep_idle = lwip_sockopt_sec_to_ms(*(const int *)optval);
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_setsockopt(%d, IPPROTO_TCP, TCP_KEEPIDLE) -> %"U32_F"\n",
                                       s, sock->conn->pcb.tcp->keep_idle));
           break;
         case TCP_KEEPINTVL:
-          sock->conn->pcb.tcp->keep_intvl = 1000 * (u32_t)(*(const int *)optval);
+          if (*(const int *)optval < 0) {
+            done_socket(sock);
+            return EINVAL;
+          }
+          sock->conn->pcb.tcp->keep_intvl = lwip_sockopt_sec_to_ms(*(const int *)optval);
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_setsockopt(%d, IPPROTO_TCP, TCP_KEEPINTVL) -> %"U32_F"\n",
                                       s, sock->conn->pcb.tcp->keep_intvl));
           break;
         case TCP_KEEPCNT:
+          if (*(const int *)optval < 0) {
+            done_socket(sock);
+            return EINVAL;
+          }
           sock->conn->pcb.tcp->keep_cnt = (u32_t)(*(const int *)optval);
           LWIP_DEBUGF(SOCKETS_DEBUG, ("lwip_setsockopt(%d, IPPROTO_TCP, TCP_KEEPCNT) -> %"U32_F"\n",
                                       s, sock->conn->pcb.tcp->keep_cnt));

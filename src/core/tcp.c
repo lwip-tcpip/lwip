@@ -127,10 +127,10 @@
 #endif
 
 #if LWIP_TCP_KEEPALIVE
-#define TCP_KEEP_DUR(pcb)   ((pcb)->keep_cnt * (pcb)->keep_intvl)
+#define TCP_KEEP_CNT(pcb)   ((pcb)->keep_cnt)
 #define TCP_KEEP_INTVL(pcb) ((pcb)->keep_intvl)
 #else /* LWIP_TCP_KEEPALIVE */
-#define TCP_KEEP_DUR(pcb)   TCP_MAXIDLE
+#define TCP_KEEP_CNT(pcb)   TCP_KEEPCNT_DEFAULT
 #define TCP_KEEP_INTVL(pcb) TCP_KEEPINTVL_DEFAULT
 #endif /* LWIP_TCP_KEEPALIVE */
 
@@ -1186,6 +1186,37 @@ tcp_connect(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port,
 }
 
 /**
+ * Calculates how long a connection has been idle when a number of keepalive
+ * intervals have passed after the keepalive idle time.
+ *
+ * @param pcb the tcp_pcb for which to calculate the time
+ * @param cnt the number of keepalive intervals
+ * @return the time in ticks of TCP_SLOW_INTERVAL, or 0xFFFFFFFF (which an idle
+ *         time never exceeds) if the time is too long
+ */
+static u32_t
+tcp_keepalive_ticks(const struct tcp_pcb *pcb, u32_t cnt)
+{
+  u32_t idle = pcb->keep_idle;
+  u32_t intvl = TCP_KEEP_INTVL(pcb);
+  u32_t intvl_ticks, intvl_rem;
+
+  if ((intvl == 0) || (cnt <= (0xFFFFFFFFUL - idle) / intvl)) {
+    return (idle + cnt * intvl) / TCP_SLOW_INTERVAL;
+  }
+  /* The time does not fit in milliseconds: calculate the same result from
+     whole ticks and remainders. */
+  intvl_ticks = intvl / TCP_SLOW_INTERVAL;
+  intvl_rem = intvl % TCP_SLOW_INTERVAL;
+  if (cnt > (0xFFFFFFFFUL - idle / TCP_SLOW_INTERVAL) / (intvl_ticks + 1)) {
+    return 0xFFFFFFFFUL;
+  }
+  return idle / TCP_SLOW_INTERVAL + cnt * intvl_ticks +
+         (cnt / TCP_SLOW_INTERVAL) * intvl_rem +
+         ((cnt % TCP_SLOW_INTERVAL) * intvl_rem + idle % TCP_SLOW_INTERVAL) / TCP_SLOW_INTERVAL;
+}
+
+/**
  * Called every 500 ms and implements the retransmission timer and the timer that
  * removes PCBs that have been in TIME-WAIT for enough time. It also increments
  * various timers such as the inactivity timer in each PCB.
@@ -1334,7 +1365,7 @@ tcp_slowtmr_start:
         ((pcb->state == ESTABLISHED) ||
          (pcb->state == CLOSE_WAIT))) {
       if ((u32_t)(tcp_ticks - pcb->tmr) >
-          (pcb->keep_idle + TCP_KEEP_DUR(pcb)) / TCP_SLOW_INTERVAL) {
+          tcp_keepalive_ticks(pcb, TCP_KEEP_CNT(pcb))) {
         LWIP_DEBUGF(TCP_DEBUG, ("tcp_slowtmr: KEEPALIVE timeout. Aborting connection to "));
         ip_addr_debug_print_val(TCP_DEBUG, pcb->remote_ip);
         LWIP_DEBUGF(TCP_DEBUG, ("\n"));
@@ -1342,8 +1373,7 @@ tcp_slowtmr_start:
         ++pcb_remove;
         ++pcb_reset;
       } else if ((u32_t)(tcp_ticks - pcb->tmr) >
-                 (pcb->keep_idle + pcb->keep_cnt_sent * TCP_KEEP_INTVL(pcb))
-                 / TCP_SLOW_INTERVAL) {
+                 tcp_keepalive_ticks(pcb, pcb->keep_cnt_sent)) {
         err = tcp_keepalive(pcb);
         if (err == ERR_OK) {
           pcb->keep_cnt_sent++;
