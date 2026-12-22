@@ -1813,7 +1813,7 @@ test_tcp_keepalive_times(u32_t idle, u32_t intvl, u32_t cnt, u32_t probe_ticks, 
   EXPECT_RET(counters.err_calls == 0);
 
   /* pretend that all probes have been sent */
-  pcb->keep_cnt_sent = (u8_t)LWIP_MIN(cnt, 0xFF);
+  pcb->keep_cnt_sent = cnt;
   pcb->tmr = tcp_ticks + 1 - abort_ticks;
   tcp_slowtmr();
   EXPECT_RET(counters.err_calls == 0);
@@ -1856,6 +1856,50 @@ START_TEST(test_tcp_keepalive_timeout)
 }
 END_TEST
 
+/** Check that keepalive probes keep the configured interval if more than 255
+ * probes are sent */
+START_TEST(test_tcp_keepalive_many_probes)
+{
+#if LWIP_TCP_KEEPALIVE
+  const u32_t cnt = 600;
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb *pcb;
+  u32_t i;
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  ip_set_option(pcb, SOF_KEEPALIVE);
+  pcb->keep_idle = 10 * TCP_SLOW_INTERVAL;
+  pcb->keep_intvl = 4 * TCP_SLOW_INTERVAL;
+  pcb->keep_cnt = cnt;
+  pcb->tmr = tcp_ticks;
+
+  for (i = 0; i < 10; i++) {
+    tcp_slowtmr();
+    EXPECT(txcounters.num_tx_calls == 0);
+  }
+  /* one probe is sent in each interval */
+  for (i = 0; i < 4 * cnt; i++) {
+    tcp_slowtmr();
+    EXPECT_RET(counters.err_calls == 0);
+    EXPECT_RET(txcounters.num_tx_calls == i / 4 + 1);
+  }
+  /* no probe is answered: the connection is aborted */
+  tcp_slowtmr();
+  EXPECT(counters.err_calls == 1);
+  EXPECT(counters.last_err == ERR_ABRT);
+  EXPECT(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+#endif /* LWIP_TCP_KEEPALIVE */
+  LWIP_UNUSED_ARG(_i);
+}
+END_TEST
+
 /** Create the suite including all tests for this module */
 Suite *
 tcp_suite(void)
@@ -1883,6 +1927,7 @@ tcp_suite(void)
     TESTFUNC(test_tcp_zwp_timeout_link_down),
     TESTFUNC(test_tcp_persist_split),
     TESTFUNC(test_tcp_keepalive_timeout),
+    TESTFUNC(test_tcp_keepalive_many_probes),
     TESTFUNC(test_tcp_syn_rcvd_ack_seq_window)
   };
   return create_suite("TCP", tests, sizeof(tests)/sizeof(testfunc), tcp_setup, tcp_teardown);
