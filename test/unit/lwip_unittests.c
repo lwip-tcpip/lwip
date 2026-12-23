@@ -17,6 +17,7 @@
 #include "mdns/test_mdns.h"
 #include "mqtt/test_mqtt.h"
 #include "api/test_sockets.h"
+#include "ppp/test_pppoe.h"
 #include "ppp/test_pppos.h"
 #include "lowpan6//test_lowpan6.h"
 
@@ -103,6 +104,9 @@ int main(void)
 #if PPP_SUPPORT && PPPOS_SUPPORT
     , pppos_suite
 #endif /* PPP_SUPPORT && PPPOS_SUPPORT */
+#if PPP_SUPPORT && PPPOE_SUPPORT
+    , pppoe_suite
+#endif /* PPP_SUPPORT && PPPOE_SUPPORT */
   };
   size_t num = sizeof(suites)/sizeof(void*);
   LWIP_ASSERT("No suites defined", num > 0);
