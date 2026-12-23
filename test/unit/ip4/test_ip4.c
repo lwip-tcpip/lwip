@@ -391,6 +391,30 @@ START_TEST(test_ip4_icmp_replylen_first_8)
 }
 END_TEST
 
+/* A removed netif must not stay the default for multicast */
+START_TEST(test_ip4_multicast_netif_removed)
+{
+  struct netif *loop_netif = netif_list;
+  ip4_addr_t group;
+  LWIP_UNUSED_ARG(_i);
+
+  IP4_ADDR(&group, 239,1,2,3);
+
+  test_netif_add();
+  ip4_set_default_multicast_netif(&test_netif);
+  fail_unless(ip4_route(&group) == &test_netif);
+  test_netif_remove();
+  fail_unless(ip4_route(&group) != &test_netif);
+
+  /* removing another netif keeps the selection */
+  ip4_set_default_multicast_netif(loop_netif);
+  test_netif_add();
+  test_netif_remove();
+  fail_unless(ip4_route(&group) == loop_netif);
+  ip4_set_default_multicast_netif(NULL);
+}
+END_TEST
+
 /** Create the suite including all tests for this module */
 Suite *
 ip4_suite(void)
@@ -403,6 +427,7 @@ ip4_suite(void)
     TESTFUNC(test_ip4addr_aton),
     TESTFUNC(test_ip4_icmp_replylen_short),
     TESTFUNC(test_ip4_icmp_replylen_first_8),
+    TESTFUNC(test_ip4_multicast_netif_removed),
   };
   return create_suite("IPv4", tests, sizeof(tests)/sizeof(testfunc), ip4_setup, ip4_teardown);
 }

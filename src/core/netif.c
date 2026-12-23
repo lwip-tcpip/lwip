@@ -813,6 +813,9 @@ netif_remove(struct netif *netif)
     /* reset default netif */
     netif_set_default(NULL);
   }
+#if LWIP_IPV4 && LWIP_MULTICAST_TX_OPTIONS
+  ip4_multicast_netif_removed(netif);
+#endif /* LWIP_IPV4 && LWIP_MULTICAST_TX_OPTIONS */
 #if !LWIP_SINGLE_NETIF
   /*  is it the first netif? */
   if (netif_list == netif) {

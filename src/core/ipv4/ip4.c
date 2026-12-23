@@ -118,6 +118,17 @@ ip4_set_default_multicast_netif(struct netif *default_multicast_netif)
 {
   ip4_default_multicast_netif = default_multicast_netif;
 }
+
+/**
+ * Called from netif_remove(): do not route multicast to a removed netif.
+ */
+void
+ip4_multicast_netif_removed(struct netif *netif)
+{
+  if (ip4_default_multicast_netif == netif) {
+    ip4_default_multicast_netif = NULL;
+  }
+}
 #endif /* LWIP_MULTICAST_TX_OPTIONS */
 
 #ifdef LWIP_HOOK_IP4_ROUTE_SRC
