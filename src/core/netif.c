@@ -73,6 +73,10 @@
 #endif /* ENABLE_LOOPBACK */
 
 #include "netif/ethernet.h"
+#include "netif/ppp/ppp_opts.h"
+#if PPPOE_SUPPORT
+#include "netif/ppp/pppoe.h"
+#endif /* PPPOE_SUPPORT */
 
 #if LWIP_AUTOIP
 #include "lwip/autoip.h"
@@ -776,6 +780,10 @@ netif_remove(struct netif *netif)
   }
 
   netif_invoke_ext_callback(netif, LWIP_NSC_NETIF_REMOVED, NULL);
+
+#if PPPOE_SUPPORT
+  pppoe_netif_removed(netif);
+#endif /* PPPOE_SUPPORT */
 
 #if LWIP_IPV4
   if (!ip4_addr_isany_val(*netif_ip4_addr(netif))) {

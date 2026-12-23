@@ -369,14 +369,14 @@ static struct pppoe_softc* pppoe_find_softc_by_hunique(u8_t *token, size_t len, 
   }
 
   /* should be safe to access *sc now */
+  if (sc->sc_ethif != rcvif) {
+    PPPDEBUG(LOG_DEBUG, ("%c%c%"U16_F": wrong interface, not accepting host unique\n",
+      rcvif->name[0], rcvif->name[1], rcvif->num));
+    return NULL;
+  }
   if (sc->sc_state < PPPOE_STATE_PADI_SENT || sc->sc_state >= PPPOE_STATE_SESSION) {
     PPPDEBUG(LOG_DEBUG, ("%c%c%"U16_F": host unique tag found, but it belongs to a connection in state %d\n",
       sc->sc_ethif->name[0], sc->sc_ethif->name[1], sc->sc_ethif->num, sc->sc_state));
-    return NULL;
-  }
-  if (sc->sc_ethif != rcvif) {
-    PPPDEBUG(LOG_DEBUG, ("%c%c%"U16_F": wrong interface, not accepting host unique\n",
-      sc->sc_ethif->name[0], sc->sc_ethif->name[1], sc->sc_ethif->num));
     return NULL;
   }
   return sc;
@@ -742,6 +742,12 @@ pppoe_output(struct pppoe_softc *sc, struct pbuf *pb)
   u16_t etype;
   err_t res;
 
+  if (sc->sc_ethif == NULL) {
+    /* ethernet interface was removed */
+    pbuf_free(pb);
+    return ERR_IF;
+  }
+
   /* make room for Ethernet header - should not fail */
   if (pbuf_add_header(pb, sizeof(struct eth_hdr)) != 0) {
     /* bail out */
@@ -912,6 +918,12 @@ pppoe_connect(ppp_pcb *ppp, void *ctx)
   ipcp_options *ipcp_ao;
 #endif /* PPP_IPV4_SUPPORT && VJ_SUPPORT */
 
+  if (sc->sc_ethif == NULL) {
+    /* ethernet interface was removed */
+    ppp_link_failed(ppp);
+    return;
+  }
+
   sc->sc_session = 0;
   sc->sc_ac_cookie_len = 0;
   sc->sc_padi_retried = 0;
@@ -963,9 +975,11 @@ pppoe_disconnect(ppp_pcb *ppp, void *ctx)
 {
   struct pppoe_softc *sc = (struct pppoe_softc *)ctx;
 
-  PPPDEBUG(LOG_DEBUG, ("pppoe: %c%c%"U16_F": disconnecting\n", sc->sc_ethif->name[0], sc->sc_ethif->name[1], sc->sc_ethif->num));
-  if (sc->sc_state == PPPOE_STATE_SESSION) {
-    pppoe_send_padt(sc->sc_ethif, sc->sc_session, (const u8_t *)&sc->sc_dest);
+  if (sc->sc_ethif != NULL) {
+    PPPDEBUG(LOG_DEBUG, ("pppoe: %c%c%"U16_F": disconnecting\n", sc->sc_ethif->name[0], sc->sc_ethif->name[1], sc->sc_ethif->num));
+    if (sc->sc_state == PPPOE_STATE_SESSION) {
+      pppoe_send_padt(sc->sc_ethif, sc->sc_session, (const u8_t *)&sc->sc_dest);
+    }
   }
 
   /* stop any timer, disconnect can be called while initiating is in progress */
@@ -1173,33 +1187,30 @@ pppoe_xmit(struct pppoe_softc *sc, struct pbuf *pb)
   return pppoe_output(sc, pb);
 }
 
-#if 0 /*def PFIL_HOOKS*/
-static int
-pppoe_ifattach_hook(void *arg, struct pbuf **mp, struct netif *ifp, int dir)
+/**
+ * Called from netif_remove(): end the sessions that use the removed netif.
+ */
+void
+pppoe_netif_removed(struct netif *netif)
 {
-  struct pppoe_softc *sc;
-  int s;
+  struct pppoe_softc *sc = pppoe_softc_list;
 
-  if (mp != (struct pbuf **)PFIL_IFNET_DETACH) {
-    return 0;
-  }
-
-  LIST_FOREACH(sc, &pppoe_softc_list, sc_list) {
-    if (sc->sc_ethif != ifp) {
+  while (sc != NULL) {
+    if (sc->sc_ethif != netif) {
+      sc = sc->next;
       continue;
     }
-    if (sc->sc_sppp.pp_if.if_flags & IFF_UP) {
-      sc->sc_sppp.pp_if.if_flags &= ~(IFF_UP|IFF_RUNNING);
-      PPPDEBUG(LOG_DEBUG, ("%c%c%"U16_F": ethernet interface detached, going down\n",
-          sc->sc_ethif->name[0], sc->sc_ethif->name[1], sc->sc_ethif->num));
+    if (sc->sc_state == PPPOE_STATE_SESSION) {
+      pppoe_send_padt(netif, sc->sc_session, (const u8_t *)&sc->sc_dest);
     }
     sc->sc_ethif = NULL;
-    pppoe_clear_softc(sc, "ethernet interface detached");
+    if (sc->sc_state != PPPOE_STATE_INITIAL) {
+      ppp_close(sc->pcb, 1);
+    }
+    /* the status callback may have freed any session, start over */
+    sc = pppoe_softc_list;
   }
-
-  return 0;
 }
-#endif
 
 #if 0 /* UNUSED */
 static void
