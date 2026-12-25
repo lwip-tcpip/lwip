@@ -914,6 +914,21 @@ netconn_mark_mbox_invalid(struct netconn *conn)
 
 #if LWIP_TCP
 /**
+ * Shut down one side of a pcb that the netconn continues to use.
+ */
+static err_t
+netconn_tcp_shutdown(struct tcp_pcb *tpcb, u8_t shut_rx, u8_t shut_tx)
+{
+  err_t err = tcp_shutdown(tpcb, shut_rx, shut_tx);
+  if (shut_rx && (tpcb->flags & (TF_FIN | TF_CLOSEPEND))) {
+    /* The tx side was shut down before. For a pcb with both sides closed, err_tcp
+       is not called when it is freed, but the netconn has to know. */
+    tcp_clear_flags(tpcb, TF_RXCLOSED);
+  }
+  return err;
+}
+
+/**
  * Internal helper function to close a TCP netconn: since this sometimes
  * doesn't work at the first attempt, this function is called from multiple
  * places.
@@ -1010,7 +1025,7 @@ lwip_netconn_do_close_internal(struct netconn *conn  WRITE_DELAYED_PARAM)
       err = tcp_close(tpcb);
     }
   } else {
-    err = tcp_shutdown(tpcb, shut_rx, shut_tx);
+    err = netconn_tcp_shutdown(tpcb, shut_rx, shut_tx);
   }
   if (err == ERR_OK) {
     close_finished = 1;
@@ -1966,7 +1981,7 @@ lwip_netconn_do_close(void *m)
         LWIP_ASSERT("msg->msg.sd.shut == NETCONN_SHUT_RD", msg->msg.sd.shut == NETCONN_SHUT_RD);
         /* In this case, let the write continue and do not interfere with
            conn->current_msg or conn->state! */
-        msg->err = tcp_shutdown(msg->conn->pcb.tcp, 1, 0);
+        msg->err = netconn_tcp_shutdown(msg->conn->pcb.tcp, 1, 0);
       }
     }
     if (state == NETCONN_NONE) {

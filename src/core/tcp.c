@@ -579,8 +579,17 @@ tcp_abandon(struct tcp_pcb *pcb, int reset)
      are in an active state, call the receive function associated with
      the PCB with a NULL argument, and send an RST to the remote end. */
   if (pcb->state == TIME_WAIT) {
+    int rx_closed = (pcb->flags & TF_RXCLOSED) != 0;
+#if LWIP_CALLBACK_API
+    errf = pcb->errf;
+#endif /* LWIP_CALLBACK_API */
+    errf_arg = pcb->callback_arg;
     tcp_pcb_remove(&tcp_tw_pcbs, pcb);
     tcp_free(pcb);
+    if (!rx_closed) {
+      /* The application has only shut down the tx side and may still use the pcb */
+      TCP_EVENT_ERR(TIME_WAIT, errf, errf_arg, ERR_CLSD);
+    }
   } else {
     int send_rst = 0;
     u16_t local_port = 0;
@@ -1438,6 +1447,7 @@ tcp_slowtmr_start:
   }
 
 
+tcp_slowtmr_tw_start:
   /* Steps through all of the TIME-WAIT PCBs. */
   prev = NULL;
   pcb = tcp_tw_pcbs;
@@ -1453,6 +1463,11 @@ tcp_slowtmr_start:
     /* If the PCB should be removed, do it. */
     if (pcb_remove) {
       struct tcp_pcb *pcb2;
+#if LWIP_CALLBACK_API
+      tcp_err_fn err_fn = pcb->errf;
+#endif /* LWIP_CALLBACK_API */
+      void *err_arg = pcb->callback_arg;
+      int rx_closed = (pcb->flags & TF_RXCLOSED) != 0;
       tcp_pcb_purge(pcb);
       /* Remove PCB from tcp_tw_pcbs list. */
       if (prev != NULL) {
@@ -1466,6 +1481,13 @@ tcp_slowtmr_start:
       pcb2 = pcb;
       pcb = pcb->next;
       tcp_free(pcb2);
+      if (!rx_closed) {
+        /* The application has only shut down the tx side and may still use the pcb:
+           indicate the closure (see tcp_input_delayed_close()). The callback may
+           change the list, so start again. */
+        TCP_EVENT_ERR(TIME_WAIT, err_fn, err_arg, ERR_CLSD);
+        goto tcp_slowtmr_tw_start;
+      }
     } else {
       prev = pcb;
       pcb = pcb->next;
