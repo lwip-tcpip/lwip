@@ -843,8 +843,11 @@ tcp_process(struct tcp_pcb *pcb)
     return ERR_OK;
   }
 
-  if ((pcb->flags & TF_RXCLOSED) == 0) {
-    /* Update the PCB (in)activity timer unless rx is closed (see tcp_shutdown) */
+  if (((pcb->flags & TF_RXCLOSED) == 0) ||
+      (pcb->state < FIN_WAIT_1) || (pcb->state == CLOSE_WAIT)) {
+    /* Update the PCB (in)activity timer unless rx is closed and a FIN was sent:
+       FIN_WAIT_2 and LAST_ACK must time out then. Before that (see tcp_shutdown),
+       keepalive needs the timer. */
     pcb->tmr = tcp_ticks;
   }
   pcb->keep_cnt_sent = 0;

@@ -440,6 +440,184 @@ START_TEST(test_tcp_malformed_header)
 }
 END_TEST
 
+/* A connection with a closed rx side must stay open while the remote host
+   answers the keepalive probes, and be aborted when it stops doing so */
+static void
+test_tcp_keepalive_rx_closed_state(enum tcp_state state)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  u32_t abort_ticks;
+  u32_t probes = 0;
+  u32_t i;
+  err_t err;
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->state = state;
+  ip_set_option(pcb, SOF_KEEPALIVE);
+  pcb->keep_idle = 10 * TCP_SLOW_INTERVAL;
+  abort_ticks = (pcb->keep_idle + TCP_KEEPCNT_DEFAULT * TCP_KEEPINTVL_DEFAULT) / TCP_SLOW_INTERVAL;
+
+  err = tcp_shutdown(pcb, 1, 0);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->state == state);
+
+  for (i = 0; i < 2 * abort_ticks; i++) {
+    tcp_slowtmr();
+    EXPECT_RET(counters.err_calls == 0);
+    if (txcounters.num_tx_calls > 0) {
+      /* answer the probe */
+      probes++;
+      p = tcp_create_rx_segment(pcb, NULL, 0, 0, 0, TCP_ACK);
+      EXPECT_RET(p != NULL);
+      test_tcp_input(p, &netif);
+      memset(&txcounters, 0, sizeof(txcounters));
+    }
+  }
+  /* one probe per idle time */
+  EXPECT(probes == 2 * abort_ticks / 11);
+
+  /* the remote host does not answer any more */
+  for (i = 0; (i <= abort_ticks) && (counters.err_calls == 0); i++) {
+    tcp_slowtmr();
+  }
+  EXPECT(counters.err_calls == 1);
+  EXPECT(counters.last_err == ERR_ABRT);
+  EXPECT(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+}
+
+START_TEST(test_tcp_keepalive_rx_closed)
+{
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_keepalive_rx_closed_state(ESTABLISHED);
+  test_tcp_keepalive_rx_closed_state(CLOSE_WAIT);
+}
+END_TEST
+
+/* Send an ACK for everything sent so far (or an old one) after every slow timer
+   tick until the pcb is removed. Returns the number of ticks. */
+static u32_t
+test_tcp_closed_pcb_ticks(struct tcp_pcb *pcb, struct netif *netif, int old_ack)
+{
+  struct pbuf *p;
+  u32_t ticks = 0;
+
+  while ((MEMP_STATS_GET(used, MEMP_TCP_PCB) > 0) && (ticks < 1000)) {
+    p = tcp_create_rx_segment(pcb, NULL, 0, 0, old_ack ? 0 : pcb->snd_nxt - pcb->lastack, TCP_ACK);
+    EXPECT_RETX(p != NULL, 0);
+    test_tcp_input(p, netif);
+    tcp_slowtmr();
+    ticks++;
+  }
+  return ticks;
+}
+
+/* A closed connection must time out although the remote host still sends */
+START_TEST(test_tcp_close_timeout_rx_active)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  u32_t i;
+  int variant;
+  err_t err;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+
+  for (variant = 0; variant < 3; variant++) {
+    memset(&counters, 0, sizeof(counters));
+    pcb = test_tcp_new_counters_pcb(&counters);
+    EXPECT_RET(pcb != NULL);
+    tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+
+    if (variant == 0) {
+      /* close both sides at once */
+      err = tcp_close(pcb);
+      EXPECT_RET(err == ERR_OK);
+      EXPECT_RET(pcb->state == FIN_WAIT_1);
+      EXPECT(test_tcp_closed_pcb_ticks(pcb, &netif, 0) == TCP_FIN_WAIT_TIMEOUT / TCP_SLOW_INTERVAL + 1);
+    } else if (variant == 1) {
+      /* close rx first, tx later */
+      err = tcp_shutdown(pcb, 1, 0);
+      EXPECT_RET(err == ERR_OK);
+      for (i = 0; i < 100; i++) {
+        tcp_slowtmr();
+        p = tcp_create_rx_segment(pcb, NULL, 0, 0, 0, TCP_ACK);
+        EXPECT_RET(p != NULL);
+        test_tcp_input(p, &netif);
+      }
+      err = tcp_shutdown(pcb, 0, 1);
+      EXPECT_RET(err == ERR_OK);
+      EXPECT_RET(pcb->state == FIN_WAIT_1);
+      EXPECT(test_tcp_closed_pcb_ticks(pcb, &netif, 0) == TCP_FIN_WAIT_TIMEOUT / TCP_SLOW_INTERVAL + 1);
+    } else {
+      /* the remote host closes first and does not acknowledge our FIN */
+      pcb->state = CLOSE_WAIT;
+      err = tcp_close(pcb);
+      EXPECT_RET(err == ERR_OK);
+      EXPECT_RET(pcb->state == LAST_ACK);
+      EXPECT(test_tcp_closed_pcb_ticks(pcb, &netif, 1) == 2 * TCP_MSL / TCP_SLOW_INTERVAL + 1);
+    }
+    EXPECT_RET(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+  }
+}
+END_TEST
+
+/* The rx side is closed long before the connection is established: keepalive
+   must not count the time before that */
+START_TEST(test_tcp_keepalive_rx_closed_connect)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  err_t err;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  memset(&counters, 0, sizeof(counters));
+
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  ip_set_option(pcb, SOF_KEEPALIVE);
+  pcb->keep_idle = 10 * TCP_SLOW_INTERVAL;
+  err = tcp_shutdown(pcb, 1, 0);
+  EXPECT_RET(err == ERR_OK);
+
+  tcp_ticks += 2 * (pcb->keep_idle + TCP_KEEPCNT_DEFAULT * TCP_KEEPINTVL_DEFAULT) / TCP_SLOW_INTERVAL;
+
+  err = tcp_connect(pcb, &test_remote_ip, TEST_REMOTE_PORT, NULL);
+  EXPECT_RET(err == ERR_OK);
+  EXPECT_RET(pcb->state == SYN_SENT);
+  p = tcp_create_segment(&pcb->remote_ip, &pcb->local_ip, pcb->remote_port, pcb->local_port,
+                         NULL, 0, 12345, pcb->snd_nxt, TCP_SYN | TCP_ACK);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT_RET(pcb->state == ESTABLISHED);
+
+  tcp_slowtmr();
+  EXPECT_RET(counters.err_calls == 0);
+  EXPECT(pcb->state == ESTABLISHED);
+  EXPECT(pcb->keep_cnt_sent == 0);
+
+  tcp_abort(pcb);
+  EXPECT(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+}
+END_TEST
+
 
 /** Provoke fast retransmission by duplicate ACKs and then recover by ACKing all sent data.
  * At the end, send more data. */
@@ -1793,6 +1971,9 @@ tcp_suite(void)
     TESTFUNC(test_tcp_passive_close),
     TESTFUNC(test_tcp_active_abort),
     TESTFUNC(test_tcp_malformed_header),
+    TESTFUNC(test_tcp_keepalive_rx_closed),
+    TESTFUNC(test_tcp_keepalive_rx_closed_connect),
+    TESTFUNC(test_tcp_close_timeout_rx_active),
     TESTFUNC(test_tcp_fast_retx_recover),
     TESTFUNC(test_tcp_fast_rexmit_wraparound),
     TESTFUNC(test_tcp_rto_rexmit_wraparound),
