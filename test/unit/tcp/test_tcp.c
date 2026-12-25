@@ -331,6 +331,124 @@ START_TEST(test_tcp_passive_close)
 }
 END_TEST
 
+/* Count the ticks until a pcb leaves a list */
+static u32_t
+test_tcp_ticks_in_list(struct tcp_pcb **list)
+{
+  u32_t ticks = 0;
+
+  while ((*list != NULL) && (ticks < 1000)) {
+    tcp_slowtmr();
+    ticks++;
+  }
+  return ticks;
+}
+
+/* The timeouts of a closed connection must not include the time that it was idle
+   before */
+START_TEST(test_tcp_close_timeout_after_idle)
+{
+  const u32_t fin_wait_ticks = TCP_FIN_WAIT_TIMEOUT / TCP_SLOW_INTERVAL + 1;
+  const u32_t msl_ticks = 2 * TCP_MSL / TCP_SLOW_INTERVAL + 1;
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  int variant;
+  err_t err;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+
+  for (variant = 0; variant < 7; variant++) {
+    memset(&counters, 0, sizeof(counters));
+    pcb = test_tcp_new_counters_pcb(&counters);
+    EXPECT_RET(pcb != NULL);
+    tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+    if (variant == 0) {
+      /* the remote host has closed the connection: LAST_ACK */
+      pcb->state = CLOSE_WAIT;
+    } else if (variant >= 5) {
+      /* only the tx side is closed before the idle time */
+      err = tcp_shutdown(pcb, 0, 1);
+      EXPECT_RET(err == ERR_OK);
+      p = tcp_create_rx_segment(pcb, NULL, 0, 0, 1, TCP_ACK);
+      EXPECT_RET(p != NULL);
+      test_tcp_input(p, &netif);
+      EXPECT_RET(pcb->state == FIN_WAIT_2);
+    }
+
+    tcp_ticks += 1000;
+    if (variant == 6) {
+      err = tcp_shutdown(pcb, 1, 0);
+    } else {
+      err = tcp_close(pcb);
+    }
+    EXPECT_RET(err == ERR_OK);
+    tcp_ticks += 5;
+
+    switch (variant) {
+      case 0:
+        EXPECT_RET(pcb->state == LAST_ACK);
+        EXPECT(test_tcp_ticks_in_list(&tcp_active_pcbs) == msl_ticks - 5);
+        break;
+      case 1:
+        /* FIN_WAIT_1 -> FIN_WAIT_2 */
+        p = tcp_create_rx_segment(pcb, NULL, 0, 0, 1, TCP_ACK);
+        EXPECT_RET(p != NULL);
+        test_tcp_input(p, &netif);
+        EXPECT_RET(pcb->state == FIN_WAIT_2);
+        EXPECT(test_tcp_ticks_in_list(&tcp_active_pcbs) == fin_wait_ticks);
+        break;
+      case 2:
+        /* FIN_WAIT_1 -> TIME_WAIT */
+        p = tcp_create_rx_segment(pcb, NULL, 0, 0, 1, TCP_ACK | TCP_FIN);
+        EXPECT_RET(p != NULL);
+        test_tcp_input(p, &netif);
+        EXPECT_RET(pcb->state == TIME_WAIT);
+        EXPECT(test_tcp_ticks_in_list(&tcp_tw_pcbs) == msl_ticks);
+        break;
+      case 3:
+        /* FIN_WAIT_1 -> FIN_WAIT_2 -> TIME_WAIT */
+        p = tcp_create_rx_segment(pcb, NULL, 0, 0, 1, TCP_ACK);
+        EXPECT_RET(p != NULL);
+        test_tcp_input(p, &netif);
+        EXPECT_RET(pcb->state == FIN_WAIT_2);
+        tcp_ticks += 5;
+        p = tcp_create_rx_segment(pcb, NULL, 0, 0, 0, TCP_ACK | TCP_FIN);
+        EXPECT_RET(p != NULL);
+        test_tcp_input(p, &netif);
+        EXPECT_RET(pcb->state == TIME_WAIT);
+        EXPECT(test_tcp_ticks_in_list(&tcp_tw_pcbs) == msl_ticks);
+        break;
+      case 4:
+        /* FIN_WAIT_1 -> CLOSING -> TIME_WAIT */
+        p = tcp_create_rx_segment(pcb, NULL, 0, 0, 0, TCP_ACK | TCP_FIN);
+        EXPECT_RET(p != NULL);
+        test_tcp_input(p, &netif);
+        EXPECT_RET(pcb->state == CLOSING);
+        tcp_ticks += 5;
+        p = tcp_create_rx_segment(pcb, NULL, 0, 0, 1, TCP_ACK);
+        EXPECT_RET(p != NULL);
+        test_tcp_input(p, &netif);
+        EXPECT_RET(pcb->state == TIME_WAIT);
+        EXPECT(test_tcp_ticks_in_list(&tcp_tw_pcbs) == msl_ticks);
+        break;
+      default:
+        /* closed in FIN_WAIT_2 */
+        EXPECT_RET(pcb->state == FIN_WAIT_2);
+        /* shutting down the rx side again does not restart the timeout */
+        err = tcp_shutdown(pcb, 1, 0);
+        EXPECT_RET(err == ERR_OK);
+        EXPECT(test_tcp_ticks_in_list(&tcp_active_pcbs) == fin_wait_ticks - 5);
+        break;
+    }
+    EXPECT_RET(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+  }
+}
+END_TEST
+
 START_TEST(test_tcp_active_abort)
 {
   struct test_tcp_counters counters;
@@ -1791,6 +1909,7 @@ tcp_suite(void)
     TESTFUNC(test_tcp_recv_inseq),
     TESTFUNC(test_tcp_recv_inseq_trim),
     TESTFUNC(test_tcp_passive_close),
+    TESTFUNC(test_tcp_close_timeout_after_idle),
     TESTFUNC(test_tcp_active_abort),
     TESTFUNC(test_tcp_malformed_header),
     TESTFUNC(test_tcp_fast_retx_recover),

@@ -1030,6 +1030,7 @@ tcp_process(struct tcp_pcb *pcb)
           tcp_pcb_purge(pcb);
           TCP_RMV_ACTIVE(pcb);
           pcb->state = TIME_WAIT;
+          pcb->tmr = tcp_ticks;
           TCP_REG(&tcp_tw_pcbs, pcb);
         } else {
           tcp_ack_now(pcb);
@@ -1038,6 +1039,7 @@ tcp_process(struct tcp_pcb *pcb)
       } else if ((flags & TCP_ACK) && (ackno == pcb->snd_nxt) &&
                  pcb->unsent == NULL) {
         pcb->state = FIN_WAIT_2;
+        pcb->tmr = tcp_ticks;
       }
       break;
     case FIN_WAIT_2:
@@ -1048,6 +1050,7 @@ tcp_process(struct tcp_pcb *pcb)
         tcp_pcb_purge(pcb);
         TCP_RMV_ACTIVE(pcb);
         pcb->state = TIME_WAIT;
+        pcb->tmr = tcp_ticks;
         TCP_REG(&tcp_tw_pcbs, pcb);
       }
       break;
@@ -1058,6 +1061,7 @@ tcp_process(struct tcp_pcb *pcb)
         tcp_pcb_purge(pcb);
         TCP_RMV_ACTIVE(pcb);
         pcb->state = TIME_WAIT;
+        pcb->tmr = tcp_ticks;
         TCP_REG(&tcp_tw_pcbs, pcb);
       }
       break;
