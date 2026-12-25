@@ -8,6 +8,7 @@
 
 #include "lwip/tcpip.h"
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/memp.h"
 #include "lwip/api.h"
 
 
@@ -68,6 +69,248 @@ test_sockets_alloc_socket_nonblocking(int domain, int type)
   }
   return s;
 }
+
+static struct tcp_pcb *
+test_sockets_half_close_get_pcb(int s)
+{
+  struct lwip_sock *sock = lwip_socket_dbg_get_socket(s);
+  fail_unless(sock != NULL);
+  fail_unless(sock->conn != NULL);
+  return sock->conn->pcb.tcp;
+}
+
+static void
+test_sockets_half_close_connect(int *client, int *server)
+{
+  /* the port of an earlier connection may still be in TIME_WAIT */
+  static u16_t port = 2345;
+  struct sockaddr_in addr;
+  int listener;
+  int ret;
+
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = lwip_htons(port++);
+  addr.sin_addr.s_addr = PP_HTONL(INADDR_LOOPBACK);
+
+  listener = test_sockets_alloc_socket_nonblocking(AF_INET, SOCK_STREAM);
+  fail_unless(listener >= 0);
+  ret = lwip_bind(listener, (struct sockaddr *)&addr, sizeof(addr));
+  fail_unless(ret == 0);
+  ret = lwip_listen(listener, 0);
+  fail_unless(ret == 0);
+  *client = test_sockets_alloc_socket_nonblocking(AF_INET, SOCK_STREAM);
+  fail_unless(*client >= 0);
+  ret = lwip_connect(*client, (struct sockaddr *)&addr, sizeof(addr));
+  fail_unless(ret == -1);
+  fail_unless(errno == EINPROGRESS);
+  while (tcpip_thread_poll_one());
+  *server = lwip_accept(listener, NULL, NULL);
+  fail_unless(*server >= 0);
+  ret = lwip_close(listener);
+  fail_unless(ret == 0);
+  while (tcpip_thread_poll_one());
+}
+
+static struct tcp_seg *test_sockets_half_close_segs[MEMP_NUM_TCP_SEG];
+static int test_sockets_half_close_num_segs;
+static int test_sockets_half_close_socket;
+static int test_sockets_half_close_client;
+
+/* Take all segments, so that there is no memory for a FIN */
+static void
+test_sockets_half_close_take_segs(void)
+{
+  int i;
+  for (i = 0; i < MEMP_NUM_TCP_SEG; i++) {
+    test_sockets_half_close_segs[i] = (struct tcp_seg *)memp_malloc(MEMP_TCP_SEG);
+    if (test_sockets_half_close_segs[i] == NULL) {
+      break;
+    }
+  }
+  test_sockets_half_close_num_segs = i;
+}
+
+static void
+test_sockets_half_close_give_segs(void)
+{
+  while (test_sockets_half_close_num_segs > 0) {
+    memp_free(MEMP_TCP_SEG, test_sockets_half_close_segs[--test_sockets_half_close_num_segs]);
+  }
+  /* send the pending FIN */
+  tcp_fasttmr();
+  while (tcpip_thread_poll_one());
+}
+
+static void
+test_sockets_half_close_shutdown(int s, int how)
+{
+  int ret = lwip_shutdown(s, how);
+  fail_unless(ret == 0);
+  while (tcpip_thread_poll_one());
+}
+
+static void
+test_sockets_half_close_recv_eof(int s)
+{
+  char buf[8];
+  int ret = lwip_recv(s, buf, sizeof(buf), 0);
+  fail_unless(ret == 0);
+}
+
+/* The pcb of 'server' is freed: the socket must not use it any more */
+static void
+test_sockets_half_close_finish(int client, int server)
+{
+  int ret;
+  fail_unless(test_sockets_half_close_get_pcb(server) == NULL);
+  ret = lwip_close(server);
+  fail_unless(ret == 0);
+  ret = lwip_close(client);
+  fail_unless(ret == 0);
+  while (tcpip_thread_poll_one());
+  while (tcp_tw_pcbs != NULL) {
+    tcp_abort(tcp_tw_pcbs);
+  }
+}
+
+/* The remote host closes first: the pcb is freed in LAST_ACK */
+START_TEST(test_sockets_half_close_last_ack)
+{
+  int client, server;
+  int read_eof;
+  int ret;
+  LWIP_UNUSED_ARG(_i);
+
+  for (read_eof = 0; read_eof < 2; read_eof++) {
+    test_sockets_half_close_connect(&client, &server);
+    test_sockets_half_close_shutdown(client, SHUT_WR);
+    ret = lwip_shutdown(server, SHUT_WR);
+    fail_unless(ret == 0);
+    fail_unless(test_sockets_half_close_get_pcb(server)->state == LAST_ACK);
+    if (read_eof) {
+      test_sockets_half_close_recv_eof(server);
+    }
+    while (tcpip_thread_poll_one());
+    test_sockets_half_close_finish(client, server);
+  }
+}
+END_TEST
+
+/* The remote host closes last: the pcb is freed in TIME_WAIT */
+START_TEST(test_sockets_half_close_time_wait)
+{
+  struct tcp_pcb *pcbs[MEMP_NUM_TCP_PCB];
+  struct tcp_pcb *pcb;
+  int client, server;
+  int variant;
+  int num;
+  u32_t i;
+  LWIP_UNUSED_ARG(_i);
+
+  for (variant = 0; variant < 4; variant++) {
+    test_sockets_half_close_connect(&client, &server);
+    test_sockets_half_close_shutdown(server, SHUT_WR);
+    test_sockets_half_close_shutdown(client, SHUT_WR);
+    pcb = test_sockets_half_close_get_pcb(server);
+    fail_unless(pcb->state == TIME_WAIT);
+
+    if (variant == 1) {
+      test_sockets_half_close_recv_eof(server);
+    } else if (variant == 2) {
+      /* there is data that the socket could not take */
+      pcb->refused_data = pbuf_alloc(PBUF_RAW, 1, PBUF_POOL);
+      fail_unless(pcb->refused_data != NULL);
+      test_sockets_half_close_shutdown(server, SHUT_RD);
+      fail_unless(pcb->refused_data == NULL);
+    }
+
+    if (variant == 3) {
+      /* the pcb is needed for another connection */
+      num = 0;
+      while ((tcp_tw_pcbs != NULL) && (num < MEMP_NUM_TCP_PCB)) {
+        pcbs[num] = tcp_new();
+        fail_unless(pcbs[num] != NULL);
+        num++;
+      }
+      while (num > 0) {
+        tcp_abort(pcbs[--num]);
+      }
+      /* the connection was closed normally */
+      test_sockets_half_close_recv_eof(server);
+    } else {
+      for (i = 0; i <= 2 * TCP_MSL / TCP_SLOW_INTERVAL; i++) {
+        tcp_slowtmr();
+      }
+    }
+    fail_unless(tcp_tw_pcbs == NULL);
+    test_sockets_half_close_finish(client, server);
+  }
+}
+END_TEST
+
+static int
+test_sockets_half_close_wait(sys_sem_t *wait_sem, sys_mbox_t *wait_mbox)
+{
+  LWIP_UNUSED_ARG(wait_sem);
+  LWIP_UNUSED_ARG(wait_mbox);
+  /* fail instead of waiting forever */
+  fail_unless(test_sockets_half_close_num_segs > 0);
+  if (test_sockets_half_close_client < 0) {
+    test_sockets_half_close_shutdown(test_sockets_half_close_socket, SHUT_RD);
+    test_sockets_half_close_give_segs();
+  } else {
+    u32_t i;
+    /* the FIN is sent, but the writing thread is not woken up yet */
+    test_sockets_half_close_give_segs();
+    test_sockets_half_close_shutdown(test_sockets_half_close_socket, SHUT_RD);
+    test_sockets_half_close_shutdown(test_sockets_half_close_client, SHUT_WR);
+    fail_unless(tcp_tw_pcbs != NULL);
+    for (i = 0; i <= 2 * TCP_MSL / TCP_SLOW_INTERVAL; i++) {
+      tcp_slowtmr();
+    }
+  }
+  return 0;
+}
+
+/* There is no memory for the FIN at first, and the rx side is shut down before the
+   FIN is sent or shortly after that */
+START_TEST(test_sockets_half_close_fin_delayed)
+{
+  int client, server;
+  int variant;
+  int ret;
+  int opt = 0;
+  LWIP_UNUSED_ARG(_i);
+
+  for (variant = 0; variant < 3; variant++) {
+    test_sockets_half_close_connect(&client, &server);
+    if (variant < 2) {
+      test_sockets_half_close_shutdown(client, SHUT_WR);
+    }
+    test_sockets_half_close_take_segs();
+    test_sockets_half_close_shutdown(server, SHUT_WR);
+    fail_unless(test_sockets_half_close_get_pcb(server)->flags & TF_CLOSEPEND);
+    if (variant == 0) {
+      test_sockets_half_close_recv_eof(server);
+      test_sockets_half_close_give_segs();
+    } else {
+      /* another thread shuts down the rx side while this one waits for memory */
+      ret = lwip_ioctl(server, FIONBIO, &opt);
+      fail_unless(ret == 0);
+      test_sockets_half_close_socket = server;
+      test_sockets_half_close_client = (variant == 2) ? client : -1;
+      sys_arch_netconn_sem_alloc();
+      test_sys_arch_wait_callback(test_sockets_half_close_wait);
+      ret = lwip_send(server, "x", 1, 0);
+      test_sys_arch_wait_callback(NULL);
+      sys_arch_netconn_sem_free();
+      fail_unless(ret == -1);
+    }
+    test_sockets_half_close_finish(client, server);
+  }
+}
+END_TEST
 
 /* Verify basic sockets functionality
  */
@@ -834,6 +1077,9 @@ sockets_suite(void)
 {
   testfunc tests[] = {
     TESTFUNC(test_sockets_basics),
+    TESTFUNC(test_sockets_half_close_last_ack),
+    TESTFUNC(test_sockets_half_close_time_wait),
+    TESTFUNC(test_sockets_half_close_fin_delayed),
     TESTFUNC(test_sockets_allfunctions_basic),
     TESTFUNC(test_sockets_msgapis),
     TESTFUNC(test_sockets_select),

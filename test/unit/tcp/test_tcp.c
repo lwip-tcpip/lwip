@@ -378,6 +378,115 @@ START_TEST(test_tcp_active_abort)
 }
 END_TEST
 
+/* A pcb in TIME_WAIT is freed: the application must know if it has only shut
+   down the tx side */
+START_TEST(test_tcp_timewait_err)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct test_tcp_counters counters;
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  int close_rx, do_abort;
+  u32_t i;
+  err_t err;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+
+  for (close_rx = 0; close_rx < 2; close_rx++) {
+    for (do_abort = 0; do_abort < 2; do_abort++) {
+      memset(&counters, 0, sizeof(counters));
+      pcb = test_tcp_new_counters_pcb(&counters);
+      EXPECT_RET(pcb != NULL);
+      tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+      err = tcp_shutdown(pcb, 0, 1);
+      EXPECT_RET(err == ERR_OK);
+      p = tcp_create_rx_segment(pcb, NULL, 0, 0, 1, TCP_ACK | TCP_FIN);
+      EXPECT_RET(p != NULL);
+      test_tcp_input(p, &netif);
+      EXPECT_RET(pcb->state == TIME_WAIT);
+      EXPECT(counters.close_calls == 1);
+      if (close_rx) {
+        err = tcp_close(pcb);
+        EXPECT_RET(err == ERR_OK);
+      }
+      EXPECT_RET(counters.err_calls == 0);
+
+      if (do_abort) {
+        tcp_abort(pcb);
+      } else {
+        for (i = 0; i <= 2 * TCP_MSL / TCP_SLOW_INTERVAL; i++) {
+          EXPECT_RET(tcp_tw_pcbs == pcb);
+          tcp_slowtmr();
+        }
+      }
+      EXPECT_RET(tcp_tw_pcbs == NULL);
+      EXPECT(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+      EXPECT(counters.err_calls == (close_rx ? 0 : 1));
+      EXPECT(counters.last_err == (close_rx ? ERR_OK : ERR_CLSD));
+    }
+  }
+}
+END_TEST
+
+static struct tcp_pcb *test_tcp_timewait_other;
+static int test_tcp_timewait_err_calls;
+
+static void
+test_tcp_timewait_err_abort(void *arg, err_t err)
+{
+  struct tcp_pcb *other = test_tcp_timewait_other;
+  LWIP_UNUSED_ARG(arg);
+  EXPECT(err == ERR_CLSD);
+  test_tcp_timewait_err_calls++;
+  test_tcp_timewait_other = NULL;
+  if (other != NULL) {
+    tcp_abort(other);
+  }
+}
+
+/* The err callback of a pcb in TIME_WAIT aborts the next pcb in the list */
+START_TEST(test_tcp_timewait_err_list)
+{
+  struct netif netif;
+  struct test_tcp_txcounters txcounters;
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  u16_t i;
+  err_t err;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  test_tcp_timewait_other = NULL;
+  test_tcp_timewait_err_calls = 0;
+
+  for (i = 0; i < 2; i++) {
+    pcb = tcp_new();
+    EXPECT_RET(pcb != NULL);
+    tcp_err(pcb, test_tcp_timewait_err_abort);
+    /* the default callback would close the pcb */
+    tcp_recv(pcb, NULL);
+    tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, (u16_t)(TEST_LOCAL_PORT + i), TEST_REMOTE_PORT);
+    err = tcp_shutdown(pcb, 0, 1);
+    EXPECT_RET(err == ERR_OK);
+    p = tcp_create_rx_segment(pcb, NULL, 0, 0, 1, TCP_ACK | TCP_FIN);
+    EXPECT_RET(p != NULL);
+    test_tcp_input(p, &netif);
+    EXPECT_RET(tcp_tw_pcbs == pcb);
+  }
+  test_tcp_timewait_other = tcp_tw_pcbs->next;
+  EXPECT_RET(test_tcp_timewait_other != NULL);
+
+  for (i = 0; i <= 2 * TCP_MSL / TCP_SLOW_INTERVAL; i++) {
+    tcp_slowtmr();
+  }
+  EXPECT(test_tcp_timewait_err_calls == 2);
+  EXPECT(tcp_tw_pcbs == NULL);
+  EXPECT(MEMP_STATS_GET(used, MEMP_TCP_PCB) == 0);
+}
+END_TEST
+
 /** Check that we handle malformed tcp headers, and discard the pbuf(s) */
 START_TEST(test_tcp_malformed_header)
 {
@@ -1792,6 +1901,8 @@ tcp_suite(void)
     TESTFUNC(test_tcp_recv_inseq_trim),
     TESTFUNC(test_tcp_passive_close),
     TESTFUNC(test_tcp_active_abort),
+    TESTFUNC(test_tcp_timewait_err),
+    TESTFUNC(test_tcp_timewait_err_list),
     TESTFUNC(test_tcp_malformed_header),
     TESTFUNC(test_tcp_fast_retx_recover),
     TESTFUNC(test_tcp_fast_rexmit_wraparound),
