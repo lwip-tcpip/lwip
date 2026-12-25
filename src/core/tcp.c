@@ -440,6 +440,8 @@ tcp_close_shutdown_fin(struct tcp_pcb *pcb)
   }
 
   if (err == ERR_OK) {
+    /* The LAST_ACK timeout starts now, not when the last segment was received */
+    pcb->tmr = tcp_ticks;
     /* To ensure all data has been sent when tcp_close returns, we have
        to make sure tcp_output doesn't fail.
        Since we don't really have to ensure all data has been sent when tcp_close
@@ -457,6 +459,17 @@ tcp_close_shutdown_fin(struct tcp_pcb *pcb)
     return ERR_OK;
   }
   return err;
+}
+
+/** Mark the rx side of a pcb as closed */
+static void
+tcp_close_rx(struct tcp_pcb *pcb)
+{
+  if ((pcb->state == FIN_WAIT_2) && !(pcb->flags & TF_RXCLOSED)) {
+    /* Without TF_RXCLOSED, there is no FIN_WAIT_2 timeout: it starts now */
+    pcb->tmr = tcp_ticks;
+  }
+  tcp_set_flags(pcb, TF_RXCLOSED);
 }
 
 /**
@@ -492,7 +505,7 @@ tcp_close(struct tcp_pcb *pcb)
 
   if (pcb->state != LISTEN) {
     /* Set a flag not to receive any more data... */
-    tcp_set_flags(pcb, TF_RXCLOSED);
+    tcp_close_rx(pcb);
   }
   /* ... and close */
   return tcp_close_shutdown(pcb, 1);
@@ -523,7 +536,7 @@ tcp_shutdown(struct tcp_pcb *pcb, int shut_rx, int shut_tx)
   }
   if (shut_rx) {
     /* shut down the receive side: set a flag not to receive any more data... */
-    tcp_set_flags(pcb, TF_RXCLOSED);
+    tcp_close_rx(pcb);
     if (shut_tx) {
       /* shutting down the tx AND rx side is the same as closing for the raw API */
       return tcp_close_shutdown(pcb, 1);
