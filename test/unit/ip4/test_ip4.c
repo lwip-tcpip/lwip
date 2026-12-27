@@ -10,8 +10,8 @@
 
 #include "lwip/tcpip.h"
 
-#if !LWIP_IPV4 || !IP_REASSEMBLY || !MIB2_STATS || !IPFRAG_STATS
-#error "This tests needs LWIP_IPV4, IP_REASSEMBLY; MIB2- and IPFRAG-statistics enabled"
+#if !LWIP_IPV4 || !IP_REASSEMBLY || !IP_STATS || !MIB2_STATS || !IPFRAG_STATS
+#error "This tests needs LWIP_IPV4, IP_REASSEMBLY; IP-, MIB2- and IPFRAG-statistics enabled"
 #endif
 
 static struct netif test_netif;
@@ -391,6 +391,33 @@ START_TEST(test_ip4_icmp_replylen_first_8)
 }
 END_TEST
 
+/* A first pbuf shorter than an IPv4 header is dropped and counted as a
+   length error, as the length checks after it count theirs */
+START_TEST(test_ip4_input_short)
+{
+  const u8_t short_hdr[] = { 0x45, 0x00, 0x00 };
+  struct pbuf *p;
+  LWIP_UNUSED_ARG(_i);
+
+  linkoutput_ctr = 0;
+  memset(&lwip_stats.ip, 0, sizeof(lwip_stats.ip));
+  memset(&lwip_stats.mib2, 0, sizeof(lwip_stats.mib2));
+
+  test_netif_add();
+  p = pbuf_alloc(PBUF_IP, sizeof(short_hdr), PBUF_RAM);
+  fail_unless(p != NULL);
+  pbuf_take(p, short_hdr, sizeof(short_hdr));
+  fail_unless(ip4_input(p, &test_netif) == ERR_OK);
+
+  fail_unless(lwip_stats.ip.recv == 1);
+  fail_unless(lwip_stats.ip.lenerr == 1);
+  fail_unless(lwip_stats.ip.drop == 1);
+  fail_unless(lwip_stats.mib2.ipinreceives == 1);
+  fail_unless(lwip_stats.mib2.ipindiscards == 1);
+  fail_unless(linkoutput_ctr == 0);
+}
+END_TEST
+
 /** Create the suite including all tests for this module */
 Suite *
 ip4_suite(void)
@@ -403,6 +430,7 @@ ip4_suite(void)
     TESTFUNC(test_ip4addr_aton),
     TESTFUNC(test_ip4_icmp_replylen_short),
     TESTFUNC(test_ip4_icmp_replylen_first_8),
+    TESTFUNC(test_ip4_input_short),
   };
   return create_suite("IPv4", tests, sizeof(tests)/sizeof(testfunc), ip4_setup, ip4_teardown);
 }

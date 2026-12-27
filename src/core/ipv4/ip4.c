@@ -477,8 +477,9 @@ ip4_input(struct pbuf *p, struct netif *inp)
 
   if (p->len < IP_HLEN) {
     pbuf_free(p);
-    IP6_STATS_INC(ip.lenerr);
-    IP6_STATS_INC(ip.drop);
+    IP_STATS_INC(ip.lenerr);
+    IP_STATS_INC(ip.drop);
+    MIB2_STATS_INC(mib2.ipindiscards);
     return ERR_OK;
   }
 
