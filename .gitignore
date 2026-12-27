@@ -30,6 +30,7 @@
 /contrib/ports/unix/check/build
 /contrib/ports/unix/lib/build
 /contrib/ports/unix/check/lwip_unittests
+/contrib/ports/unix/check/lwip_unix_port_tests
 
 /contrib/ports/win32/example_app/build
 /contrib/ports/win32/lwipcfg_msvc.h

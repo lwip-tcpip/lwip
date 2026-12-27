@@ -29,7 +29,7 @@
 # Author: Adam Dunkels <adam@sics.se>
 #
 
-all compile: lwip_unittests
+all compile: lwip_unittests lwip_unix_port_tests
 .PHONY: all clean check
 
 LWIPDIR=../../../../src
@@ -65,7 +65,7 @@ TESTOBJS=$(notdir $(TESTFILES:.c=.o))
 DEPFILES=.depend_test .depend_lwip .depend_app
 
 clean:
-	@rm -f *.o $(LWIPLIBCOMMON) $(APPLIB) lwip_unittests *.s $(DEPFILES) *.core core lwip_unittests.xml
+	@rm -f *.o $(LWIPLIBCOMMON) $(APPLIB) lwip_unittests lwip_unix_port_tests *.s $(DEPFILES) *.core core lwip_unittests.xml
 
 depend dep: $(DEPFILES)
 	@true
@@ -90,5 +90,17 @@ lwip_unittests: $(DEPFILES) $(TESTOBJS) $(LWIPLIBCOMMON) $(APPLIB)
 	$(CC) $(CFLAGS) -o lwip_unittests $(TESTOBJS) $(LWIPLIBCOMMON) $(APPLIB) $(LDFLAGS)
 endif
 
-check: lwip_unittests
+# Tests of the unix port's own sys_arch.c, which lwip_unittests replaces:
+# with NO_SYS (unixport/lwipopts.h) and the headers of the port
+UNIXPORTCFLAGS=-I/usr/include/check -Iunixport -I$(LWIPDIR)/include -I$(LWIPARCH)/include $(filter-out -I%,$(CFLAGS))
+UNIXPORTOBJS=test_unix_port.o unix_sys_arch.o
+test_unix_port.o: unixport/test_unix_port.c unixport/lwipopts.h
+	$(CC) $(UNIXPORTCFLAGS) -c $< -o $@
+unix_sys_arch.o: $(LWIPARCH)/sys_arch.c unixport/lwipopts.h
+	$(CC) $(UNIXPORTCFLAGS) -c $< -o $@
+lwip_unix_port_tests: $(UNIXPORTOBJS)
+	$(CC) $(UNIXPORTCFLAGS) -o lwip_unix_port_tests $(UNIXPORTOBJS) $(LDFLAGS)
+
+check: lwip_unittests lwip_unix_port_tests
 	@./lwip_unittests
+	@./lwip_unix_port_tests

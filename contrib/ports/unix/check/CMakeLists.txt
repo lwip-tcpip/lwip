@@ -59,3 +59,15 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     find_library(LIBUTIL util)
     target_link_libraries(lwip_unittests ${LIBUTIL})
 endif()
+
+# Tests of the unix port's own sys_arch.c, which lwip_unittests replaces:
+# with NO_SYS (unixport/lwipopts.h) and the headers of the port
+add_executable(lwip_unix_port_tests unixport/test_unix_port.c ${LWIP_CONTRIB_DIR}/ports/unix/port/sys_arch.c)
+target_include_directories(lwip_unix_port_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/unixport"
+    "${LWIP_DIR}/src/include"
+    "${LWIP_CONTRIB_DIR}/ports/unix/port/include"
+)
+target_compile_options(lwip_unix_port_tests PRIVATE ${LWIP_COMPILER_FLAGS})
+target_compile_definitions(lwip_unix_port_tests PRIVATE ${LWIP_DEFINITIONS})
+target_link_libraries(lwip_unix_port_tests ${LWIP_SANITIZER_LIBS} ${LIBCHECK} ${LIBM} ${LIBSUBUNIT} ${LIBPTHREAD} ${LIBRT})

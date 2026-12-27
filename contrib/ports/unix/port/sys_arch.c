@@ -55,12 +55,24 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <errno.h>
+#include <fcntl.h>
 
 #include "lwip/def.h"
 
 #ifdef LWIP_UNIX_MACH
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#endif
+
+/* The system's random number generator, for LWIP_RAND() */
+#if defined(LWIP_UNIX_MACH) || defined(LWIP_UNIX_OPENBSD) || \
+    defined(LWIP_UNIX_FREEBSD) || defined(LWIP_UNIX_ANDROID)
+#define LWIP_UNIX_RAND_ARC4RANDOM /* arc4random_buf() in stdlib.h */
+#elif defined(__has_include)
+#if __has_include(<sys/random.h>)
+#include <sys/random.h>
+#define LWIP_UNIX_RAND_GETRANDOM
+#endif
 #endif
 
 #include "lwip/sys.h"
@@ -76,10 +88,42 @@ static pthread_key_t sys_thread_sem_key;
 /* Return code for an interrupted timed wait */
 #define SYS_ARCH_INTR 0xfffffffeUL
 
+/**
+ * Random number for LWIP_RAND(), from the system's random number generator:
+ * arc4random_buf() or getrandom(), or else /dev/urandom. rand() is only left
+ * when none of them works: unseeded, it gives the same numbers in every
+ * process.
+ */
 u32_t
 lwip_port_rand(void)
 {
-  return (u32_t)rand();
+  u32_t ret;
+#ifdef LWIP_UNIX_RAND_ARC4RANDOM
+  arc4random_buf(&ret, sizeof(ret));
+#else /* LWIP_UNIX_RAND_ARC4RANDOM */
+  int err = errno;
+  ssize_t len = -1;
+  int fd;
+
+#ifdef LWIP_UNIX_RAND_GETRANDOM
+  do {
+    len = getrandom(&ret, sizeof(ret), 0);
+  } while ((len < 0) && (errno == EINTR));
+#endif /* LWIP_UNIX_RAND_GETRANDOM */
+  if (len != (ssize_t)sizeof(ret)) {
+    /* no getrandom(), or a kernel without it (Linux before 3.17) */
+    fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+      len = read(fd, &ret, sizeof(ret));
+      close(fd);
+    }
+    if (len != (ssize_t)sizeof(ret)) {
+      ret = (u32_t)rand();
+    }
+  }
+  errno = err;
+#endif /* LWIP_UNIX_RAND_ARC4RANDOM */
+  return ret;
 }
 
 static void
