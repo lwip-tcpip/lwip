@@ -1,8 +1,8 @@
 /* Author: Magnus Ivarsson <magnus.ivarsson@volvo.com> */
 
 /* to get rid of implicit function declarations */
-#ifndef __FreeBSD__
-/* defining this on FreeBSD hides non-standard defines that sio.c depends on */
+#if !defined(__FreeBSD__) && !defined(__OpenBSD__)
+/* defining this on FreeBSD and OpenBSD hides non-standard defines that sio.c depends on */
 #define _XOPEN_SOURCE 600
 #endif
 #define _GNU_SOURCE
