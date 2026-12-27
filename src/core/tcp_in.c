@@ -1082,7 +1082,7 @@ tcp_process(struct tcp_pcb *pcb)
  * Called from tcp_receive()
  */
 static void
-tcp_oos_insert_segment(struct tcp_seg *cseg, struct tcp_seg *next)
+tcp_oos_insert_segment(struct tcp_pcb *pcb, struct tcp_seg *cseg, struct tcp_seg *next)
 {
   struct tcp_seg *old_seg;
 
@@ -1100,6 +1100,14 @@ tcp_oos_insert_segment(struct tcp_seg *cseg, struct tcp_seg *next)
                        (next->tcphdr->seqno + next->len))) {
       /* cseg with FIN already processed */
       if (TCPH_FLAGS(next->tcphdr) & TCP_FIN) {
+        /* Taking over the FIN moves it to just after cseg. If cseg already
+           ends at the right edge of the receive window, the FIN would be one
+           sequence number past it, and dequeuing cseg would underflow
+           rcv_wnd. Leave the FIN segment on ooseq: cseg is trimmed to it
+           below. */
+        if (TCP_SEQ_GEQ(seqno + cseg->len, pcb->rcv_nxt + pcb->rcv_wnd)) {
+          break;
+        }
         TCPH_SET_FLAG(cseg->tcphdr, TCP_FIN);
       }
       old_seg = next;
@@ -1750,7 +1758,7 @@ tcp_receive(struct tcp_pcb *pcb)
                   } else {
                     pcb->ooseq = cseg;
                   }
-                  tcp_oos_insert_segment(cseg, next);
+                  tcp_oos_insert_segment(pcb, cseg, next);
                 }
                 break;
               } else {
@@ -1769,7 +1777,7 @@ tcp_receive(struct tcp_pcb *pcb)
                   struct tcp_seg *cseg = tcp_seg_copy(&inseg);
                   if (cseg != NULL) {
                     pcb->ooseq = cseg;
-                    tcp_oos_insert_segment(cseg, next);
+                    tcp_oos_insert_segment(pcb, cseg, next);
                   }
                   break;
                 }
@@ -1790,7 +1798,7 @@ tcp_receive(struct tcp_pcb *pcb)
                       pbuf_realloc(prev->p, prev->len);
                     }
                     prev->next = cseg;
-                    tcp_oos_insert_segment(cseg, next);
+                    tcp_oos_insert_segment(pcb, cseg, next);
                   }
                   break;
                 }
