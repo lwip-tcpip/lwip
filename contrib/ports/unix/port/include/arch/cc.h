@@ -77,10 +77,11 @@ extern unsigned int lwip_port_rand(void);
 typedef __kernel_fd_set fd_set;
 #endif
 
-#if defined(LWIP_UNIX_MACH)
-/* sys/types.h and signal.h bring in Darwin byte order macros. pull the
-   header here and disable LwIP's version so that apps still can get
-   the macros via LwIP headers and use system headers */
+#if defined(LWIP_UNIX_MACH) || defined(LWIP_UNIX_OPENBSD)
+/* sys/types.h and signal.h bring in Darwin byte order macros, and
+   sys/types.h those of OpenBSD. pull the header here and disable LwIP's
+   version so that apps still can get the macros via LwIP headers and use
+   system headers */
 #include <sys/types.h>
 #define LWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS
 #endif
